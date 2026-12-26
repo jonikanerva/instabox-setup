@@ -10,5 +10,5 @@ Use isolated homes and temporary Git repositories in tests. Use dry runs
 for cloud operations unless a live trial is authorized. Never test against
 a user's credentials or modify a running T3 environment during checks.
 
-Keep diagnostics free of tokens and account details. Keep the snapshot
-builder separate from per-machine setup and interactive sign-in.
+Keep diagnostics free of tokens and account details. Keep interactive
+T3 Connect sign-in separate from provisioning and routine maintenance.

@@ -1,6 +1,3 @@
-# Set this only after two independent clone tests pass.
-# snapshot = "web-debian13-YYYYMMDD-HHMMSS"
-
 # The web profile adds these requirements to base.
 [packages]
 docker-ce = "docker"

@@ -1,11 +1,7 @@
 #!/usr/bin/env bash
 # Runs inside a NEW box. Never put credentials here or in the setup output.
 set -euo pipefail
-mode="${1:-machine}"
-profile="${2:-web}"
-revision="${3:-}"
-case "$mode" in machine|builder) ;; *) exit 2 ;; esac
-case "$profile" in web|base) ;; *) exit 2 ;; esac
+revision="${1:-}"
 
 check_fresh() {
   local item
@@ -31,10 +27,5 @@ if [[ -n "$revision" && "$(git rev-parse HEAD)" != "$revision" ]]; then
   exit 1
 fi
 
-if [[ "$mode" == builder ]]; then
-  bin/boxctl update --os --profile "$profile"
-  bin/boxctl verify --system-only --profile "$profile"
-else
-  bin/boxctl update --no-self --profile "$profile"
-fi
+bin/boxctl update
 check_fresh

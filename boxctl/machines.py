@@ -1,21 +1,24 @@
-"""Explicit cloud operations. Only create a snapshot from a new, disposable builder."""
+"""Controller operations. Only interactive SSH can carry a T3 sign-in."""
 
 import json
 import os
 import re
-import secrets
 import shlex
 import subprocess
-from datetime import UTC, datetime
+import sys
 
 from . import core
 from .core import Failure
 
 
-def valid_name(value):
-    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}", value):
-        raise Failure("Invalid machine or snapshot name")
-    return value
+def validate(name):
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}", name):
+        raise Failure("Invalid machine name")
+
+
+def require_terminal():
+    if not all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)):
+        raise Failure("Run link-t3 in a private interactive terminal without redirection")
 
 
 def cloud(*args, script=None, dry=False):
@@ -44,61 +47,62 @@ def cloud(*args, script=None, dry=False):
     return data
 
 
-def provision(name, profile, *, dry, builder=False, snapshot=None):
-    mode = "builder" if builder else "machine"
+def machine_id(data):
+    machine = data.get("id")
+    if not isinstance(machine, str) or not re.fullmatch(r"m_[a-zA-Z0-9_-]+", machine):
+        raise Failure("Missing machine ID. Check the named machine.")
+    return machine
+
+
+def create(name, dry):
+    # The controller fast-forwarded from the published branch before entering here.
     revision = core.git(core.ROOT, "rev-parse", "HEAD")
-    if not dry:
-        issue = core.repository_issue(core.ROOT, core.REPO)
-        if issue:
-            raise Failure(issue)
-        remote = core.git(core.ROOT, "ls-remote", "origin", "refs/heads/main")
-        if not revision or remote != f"{revision}\trefs/heads/main":
-            raise Failure("Update boxctl to the published main revision before provisioning")
-    source = ["--snapshot", valid_name(snapshot)] if snapshot else ["--template", "agent-browser"]
-    ttl = ["--delete-after", "1h"] if builder else []
-    body = (core.ROOT / "bootstrap.sh").read_text()
-    first, rest = body.split("\n", 1)
-    script = f"{first}\nset -- {shlex.join([mode, profile.name, revision or ''])}\n{rest}"
-    print(f"{mode} {valid_name(name)} / {profile.name}", flush=True)
+    if not dry and (not revision or core.git(core.ROOT, "rev-parse", "origin/main") != revision):
+        raise Failure("Provisioning requires the published main revision")
+    first, rest = (core.ROOT / "bootstrap.sh").read_text().split("\n", 1)
+    script = f"{first}\nset -- {shlex.quote(revision or '')}\n{rest}"
     data = cloud(
         "create",
         "--name",
         name,
-        *source,
+        "--template",
+        "agent-browser",
         "--no-vault",
         "--secrets",
         "none",
-        *ttl,
         "--setup-file",
         "-",
         script=script,
         dry=dry,
     )
+    if not dry:
+        machine_id(data)
+        setup = data.get("setup")
+        if not isinstance(setup, dict) or setup.get("exitCode") != 0:
+            raise Failure("New machine did not confirm a successful setup")
+        print(f"{name} is ready. For T3 Connect, run boxctl link-t3 {name} on this controller.")
+
+
+def link_t3(name, dry):
+    data = cloud("get", name, dry=dry)
     if dry:
-        return "m_builder"
-    machine = data.get("id")
-    setup = data.get("setup")
-    if not isinstance(machine, str) or not re.fullmatch(r"m_[a-zA-Z0-9_-]+", machine):
-        raise Failure("Missing machine ID. Check the named machine.")
-    if not isinstance(setup, dict) or setup.get("exitCode") != 0:
-        raise Failure("New machine did not confirm a successful setup")
-    return machine
-
-
-def create(args, profile):
-    provision(args.name, profile, dry=args.dry_run, snapshot=args.snapshot or profile.snapshot)
-    if not args.dry_run:
-        print(f"Open instabox ssh {args.name} and run t3 up --connect --no-lan --headless")
-        print(f"Then run t3 environment name {args.name} and boxctl verify --profile {profile.name}")
-
-
-def build(args, profile):
-    stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
-    snapshot = valid_name(args.name or f"{profile.name}-debian13-{stamp}")
-    name = f"boxctl-builder-{secrets.token_hex(5)}"
-    machine = provision(name, profile, dry=args.dry_run, builder=True)
-    cloud("snapshot", "save", machine, "--name", snapshot, "--root-only", dry=args.dry_run)
-    if not args.dry_run:
-        print(f"Snapshot candidate {snapshot}. Test two new machines before adopting it.")
-    # The builder expires even if create or save failed after allocating a machine.
-    cloud("rm", "--yes", machine, dry=args.dry_run)
+        print(f"Open interactive SSH to {name} and check for existing T3 services and state")
+        print(f"On a fresh machine, sign in to T3 Connect with LAN disabled and name it {name}")
+        return
+    machine = machine_id(data)
+    if data.get("name") != name:
+        raise Failure("The returned machine name did not match")
+    if data.get("state") != "running" and not (
+        data.get("state") == "suspended" and data.get("autoSuspendedAt")
+    ):
+        raise Failure("Start or resume the machine before linking T3")
+    metadata = data.get("metadata") or {}
+    if not isinstance(metadata, dict) or metadata.get("setupStatus") not in (None, "succeeded"):
+        raise Failure("Check the machine setup before linking T3")
+    # The setup log and exec history must never contain the device sign-in.
+    remote = 'cd "$HOME/instabox-setup" && exec python3 -B -m boxctl.t3 ' + shlex.quote(name)
+    result = subprocess.run(["instabox", "ssh", machine, "--no-paste", "--", "-t", remote])
+    if result.returncode:
+        raise Failure(
+            "T3 setup did not complete. Check the SSH session and run boxctl doctor on the box."
+        )

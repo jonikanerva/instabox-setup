@@ -1,8 +1,9 @@
-"""Fallible maintenance steps. Plan first, then change only the selected scope."""
+"""Fallible maintenance steps. Apply the web profile and report failed steps."""
 
 import contextlib
 import fcntl
 import os
+import re
 import shlex
 import subprocess
 import tempfile
@@ -12,7 +13,6 @@ from pathlib import Path
 from . import core, doctor
 from .core import Failure
 
-AGENT_TOOLS = {"agy", "claude", "codex", "grok", "t3"}
 VENDOR = {
     "agy": "https://antigravity.google/cli/install.sh",
     "grok": "https://x.ai/cli/unified/install.sh",
@@ -48,7 +48,7 @@ class Run:
     def note(self, text):
         print(("PLAN " if self.dry else "") + text, flush=True)
         if not self.dry:
-            with (doctor.APT_STAMP.parent / "maintenance.log").open("a") as log:
+            with (core.STATE / "maintenance.log").open("a") as log:
                 log.write(f"{datetime.now(UTC).isoformat()} {text}\n")
 
     def step(self, title, function, *args):
@@ -104,18 +104,14 @@ def update_checkout(run, path, name):
     return True
 
 
-def link_agents(run, update):
+def link_agents(run):
     path = core.AGENTS
     if not path.exists() and not path.is_symlink():
         run.command(
             "git", "clone", "--branch", "main", f"https://github.com/{core.OWNER}/agent-setup.git", path
         )
-    elif update:
-        update_checkout(run, path, "agent-setup")
     else:
-        issue = core.repository_issue(path, "agent-setup")
-        if issue:
-            raise Failure(f"agent-setup left alone ({issue})")
+        update_checkout(run, path, "agent-setup")
     for dest, src in core.expected_links():
         if dest == core.LOCAL_BIN / "boxctl":
             continue
@@ -145,29 +141,43 @@ def link_boxctl(run):
         dest.symlink_to(source)
 
 
-def apt(run, profile, upgrade):
+def apt_candidates():
+    """Read APT's existing indexes. Never acquire a package manager lock."""
+    data = core.output(
+        "apt-get",
+        "-s",
+        "-o",
+        "Debug::NoLocking=true",
+        "-o",
+        "Dir::Cache::pkgcache=",
+        "-o",
+        "Dir::Cache::srcpkgcache=",
+        "upgrade",
+        timeout=40,
+    )
+    if data is None:
+        return None
+    return dict(re.findall(r"^Inst (\S+?)(?::\w+)? \[[^\]]+\] \((\S+)", data, re.M))
+
+
+def apt(run, profile):
     installed = core.package_versions()
     if installed is None:
         raise Failure("dpkg query failed")
     missing = sorted(profile.packages.keys() - installed.keys())
-    if not missing and not upgrade:
-        run.note("No missing Debian packages")
-        return
     cmd = ("sudo", "-n", "/usr/bin/apt-get")
     run.command(*cmd, "-o", "APT::Update::Error-Mode=any", "update")
-    if not run.dry:
-        doctor.APT_STAMP.touch()
     if missing:
         run.note("Install " + ", ".join(missing))
         run.command(*cmd, "--no-remove", "-y", "install", *missing)
-    if upgrade:
-        candidates = doctor.apt_candidates()
+    if not run.dry:
+        candidates = apt_candidates()
         if candidates is None:
             raise Failure("cannot simulate the package upgrade")
-        if not run.dry and any(k.startswith(("docker", "containerd")) for k in candidates):
+        if any(k.startswith(("docker", "containerd")) for k in candidates):
             if core.output("docker", "ps", "-q") != "":
                 raise Failure("Docker unavailable or running containers, retry during downtime")
-        run.command(*cmd, "--no-remove", "-y", "upgrade")
+    run.command(*cmd, "--no-remove", "-y", "upgrade")
 
 
 def vendor_install(run, name):
@@ -236,7 +246,7 @@ def npm_install(run, name, package, path):
         target.chmod(0o755)
 
 
-def tool(run, name, method, update):
+def tool(run, name, method):
     path = core.binary(name)
     if not path and method == "image":
         raise Failure("missing image prerequisite, check the agent-browser template")
@@ -249,8 +259,6 @@ def tool(run, name, method, update):
         if int(version.split(".")[0]) < 2:
             run.command(path, "update", "--channel", "unified")
             return
-    if path and not update:
-        return
     if method.startswith("npm:"):
         npm_install(run, name, method[4:], path)
     elif not path:
@@ -274,17 +282,9 @@ def tool(run, name, method, update):
         run.command(path, *UPDATES[name])
 
 
-def apply(run, profile, *, update, scope=None):
-    if scope in (None, "os"):
-        run.step("Debian packages", apt, profile, update)
-    if scope == "os":
-        return
-    if scope in (None, "agents"):
-        run.step("Link boxctl", link_boxctl)
-        run.step("Agent roles and skills", link_agents, update)
+def apply(run, profile):
+    run.step("Debian packages", apt, profile)
+    run.step("Link boxctl", link_boxctl)
+    run.step("Agent roles and skills", link_agents)
     for name, method in profile.tools.items():
-        if scope == "agents" and name not in AGENT_TOOLS:
-            continue
-        if scope == "tools" and name in AGENT_TOOLS:
-            continue
-        run.step(name, tool, name, method, update)
+        run.step(name, tool, name, method)

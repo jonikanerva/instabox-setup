@@ -1,6 +1,3 @@
-# Set this only after two independent clone tests pass.
-# snapshot = "base-debian13-YYYYMMDD-HHMMSS"
-
 # Debian package name = command to look up, or "" for libraries.
 [packages]
 ca-certificates = ""

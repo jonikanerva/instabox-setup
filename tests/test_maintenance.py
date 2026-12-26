@@ -21,7 +21,7 @@ class Isolated(unittest.TestCase):
             ("LOCAL_BIN", self.home / ".local/bin"),
         ):
             self.enterContext(patch.object(core, name, value))
-        self.enterContext(patch.object(doctor, "APT_STAMP", self.home / "apt"))
+        self.enterContext(patch.object(core, "STATE", self.home))
         self.enterContext(
             patch.dict(
                 os.environ,
@@ -52,14 +52,14 @@ class MaintenanceTests(Isolated):
             maintenance.link_boxctl(self.run_steps)
         self.assertEqual(dest.read_text(), "keep")
 
-    @patch("boxctl.core.repository_issue", return_value=None)
+    @patch("boxctl.maintenance.update_checkout", return_value=False)
     def test_foreign_agent_link_is_preserved(self, _):
         (core.AGENTS / "global/skills/project").mkdir(parents=True)
         dest = self.home / ".agents/skills/project"
         dest.parent.mkdir(parents=True)
         dest.symlink_to(self.home / "missing")
         with self.assertRaises(core.Failure):
-            maintenance.link_agents(self.run_steps, False)
+            maintenance.link_agents(self.run_steps)
         self.assertEqual(dest.readlink(), self.home / "missing")
 
     def test_log_excludes_process_output(self):
@@ -72,37 +72,39 @@ class MaintenanceTests(Isolated):
         self.assertNotIn("do not record", log)
 
     @patch("boxctl.core.package_versions", return_value={"git": "1"})
-    def test_install_missing_only(self, _):
+    @patch("boxctl.maintenance.apt_candidates", return_value={})
+    def test_apt_always_refreshes_and_upgrades_and_fills_gaps(self, *_):
         run = Mock(dry=False)
         profile = core.Profile("test", {"git": "", "curl": ""}, {})
-        maintenance.apt(run, profile, False)
-        self.assertEqual(run.command.call_count, 2)
-        self.assertEqual(run.command.call_args.args[-2:], ("install", "curl"))
-        self.assertTrue(doctor.APT_STAMP.exists())
+        maintenance.apt(run, profile)
+        refresh, install, upgrade = run.command.call_args_list
+        self.assertEqual(refresh.args[-1], "update")
+        self.assertEqual(install.args[-2:], ("install", "curl"))
+        self.assertEqual(upgrade.args[-3:], ("--no-remove", "-y", "upgrade"))
         run.command.reset_mock()
-        maintenance.apt(run, core.Profile("test", {"git": ""}, {}), False)
-        run.command.assert_not_called()
+        maintenance.apt(run, core.Profile("test", {"git": ""}, {}))
+        self.assertEqual([c.args[-1] for c in run.command.call_args_list], ["update", "upgrade"])
 
     @patch("boxctl.core.package_versions", return_value={})
-    @patch("boxctl.doctor.apt_candidates", return_value={"docker-ce": "1"})
+    @patch("boxctl.maintenance.apt_candidates", return_value={"docker-ce": "1"})
     @patch("boxctl.core.output", return_value="running-container")
     def test_docker_upgrade_defers_when_busy(self, *_):
         run = Mock(dry=False)
         with self.assertRaisesRegex(core.Failure, "downtime"):
-            maintenance.apt(run, core.Profile("test", {}, {}), True)
+            maintenance.apt(run, core.Profile("test", {}, {}))
         self.assertNotIn("upgrade", [call.args[-1] for call in run.command.call_args_list])
 
     @patch("boxctl.core.binary", return_value="/usr/local/bin/t3")
     def test_no_t3_restart(self, _):
         run = Mock()
-        maintenance.tool(run, "t3", "vendor", True)
+        maintenance.tool(run, "t3", "vendor")
         run.command.assert_not_called()
 
     @patch("boxctl.core.binary", return_value="/usr/local/bin/grok")
     @patch("boxctl.doctor.version_of", return_value="1.0.116")
     def test_legacy_grok_uses_unified_channel(self, *_):
         run = Mock()
-        maintenance.tool(run, "grok", "vendor", False)
+        maintenance.tool(run, "grok", "vendor")
         run.command.assert_called_once_with("/usr/local/bin/grok", "update", "--channel", "unified")
 
     def test_npm_wrapper_uses_system_node(self):
@@ -120,18 +122,35 @@ class MaintenanceTests(Isolated):
     @patch("boxctl.core.package_versions", return_value={})
     @patch("boxctl.core.binary", return_value=None)
     @patch("boxctl.maintenance.subprocess.run", side_effect=AssertionError("unexpected command"))
-    def test_dry_install_cannot_write(self, *_):
-        self.assertEqual(cli.main(["install", "--dry-run"]), 1)  # absent image prerequisites
+    def test_dry_update_cannot_write(self, *_):
+        self.assertEqual(cli.main(["update", "--dry-run"]), 1)  # absent image prerequisites
         self.assertEqual(list(self.home.iterdir()), [])
 
     @patch("boxctl.core.supported", return_value=True)
     @patch("boxctl.cli.os.getuid", return_value=1000)
     @patch("boxctl.maintenance.update_checkout", return_value=True)
     @patch("boxctl.cli.os.execv", side_effect=SystemExit(0))
-    def test_updated_code_restarts_once(self, restart, *_):
-        with self.assertRaises(SystemExit):
-            cli.main(["update", "--profile", "base"])
-        self.assertEqual(restart.call_args.args[1][-4:], ["update", "--no-self", "--profile", "base"])
+    @patch("boxctl.machines.require_terminal")
+    @patch("boxctl.machines.cloud", side_effect=AssertionError("cloud call before restart"))
+    def test_updated_code_restarts_with_original_action(self, _cloud, _tty, restart, *_):
+        for args in (["update"], ["create", "box-2"], ["link-t3", "box-2"]):
+            with self.assertRaises(SystemExit):
+                cli.main(args)
+            self.assertEqual(restart.call_args.args[1][2:], args)
+
+    @patch("boxctl.core.supported", return_value=True)
+    @patch("boxctl.cli.os.getuid", return_value=1000)
+    @patch("boxctl.maintenance.update_checkout", return_value=False)
+    @patch("boxctl.maintenance.apply")
+    @patch("boxctl.doctor.inspect")
+    def test_update_runs_health_checks_and_reports_failures(self, inspect, apply, checkout, *_):
+        inspect.return_value = [doctor.Check("T3 service", "OK", "optional")]
+        self.assertEqual(cli.main(["update"]), 0)
+        self.assertEqual(checkout.call_args.args[1:], (core.ROOT, core.REPO))
+        self.assertEqual(apply.call_args.args[1], core.profile("web"))
+        inspect.return_value = [doctor.Check("Docker", "BROKEN", "unavailable")]
+        self.assertEqual(cli.main(["update"]), 1)
+        self.assertIn("BROKEN Docker", (self.home / "maintenance.log").read_text())
 
 
 class RepositoryTests(Isolated):

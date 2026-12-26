@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HOME = Path.home()
 LOCAL_BIN = HOME / ".local/bin"
 AGENTS = HOME / "agent-setup"
+STATE = HOME / ".local/state/boxctl"
 OWNER = "jonikanerva"
 REPO = "instabox-setup"
 VERSION = re.compile(r"(?<![\w.])v?(\d+\.\d+(?:\.\d+){0,2})(?![\d.])")
@@ -27,7 +28,6 @@ class Profile:
     name: str
     packages: dict[str, str]
     tools: dict[str, str]
-    snapshot: str | None = None
 
 
 def profile(name):
@@ -39,7 +39,7 @@ def profile(name):
             config = tomllib.load(source)
         packages.update(config["packages"])
         tools.update(config["tools"])
-    return Profile(name, packages, tools, config.get("snapshot"))
+    return Profile(name, packages, tools)
 
 
 def host():
