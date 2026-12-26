@@ -82,6 +82,9 @@ class MachineTests(unittest.TestCase):
         self.assertIn("bin/boxctl update", script)
         self.assertNotIn("t3 up", script)
         self.assertIn("Add environment > SSH and enter box-2", self.out.getvalue())
+        self.assertIn("Installation and SSH checks passed for box-2", self.out.getvalue())
+        self.assertIn("ssh box-2 on the Mac, then boxctl doctor on the box", self.out.getvalue())
+        self.assertNotIn("box-2 is ready", self.out.getvalue())
 
     @patch("boxctl.machines.cloud")
     def test_failed_setup_never_continues_or_deletes(self, cloud):
@@ -91,7 +94,7 @@ class MachineTests(unittest.TestCase):
             self.stream(output, code)
             self.assertEqual(cli.main(["create", "box-2"]), 2)
             self.assertEqual([c.args[0] for c in cloud.call_args_list], ["get", "create"])
-        self.assertNotIn("is ready", self.out.getvalue())
+        self.assertNotIn("Installation and SSH checks passed", self.out.getvalue())
         self.configure.assert_not_called()
 
     @patch("boxctl.machines.cloud")
@@ -260,7 +263,7 @@ class MachineTests(unittest.TestCase):
         with redirect_stderr(io.StringIO()) as err:
             self.assertEqual(cli.main(["create", "box-2"]), 2)
         self.assertIn("box-2 exists", err.getvalue())
-        self.assertNotIn("is ready", self.out.getvalue())
+        self.assertNotIn("Installation and SSH checks passed", self.out.getvalue())
         self.assertEqual(cloud.call_count, 3)
 
     def test_removed_commands_and_flags_are_not_accepted(self):

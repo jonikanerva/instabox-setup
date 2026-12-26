@@ -183,7 +183,8 @@ class MaintenanceTests(Isolated):
     @patch("boxctl.maintenance.update_checkout", return_value=False)
     @patch("boxctl.maintenance.apply")
     @patch("boxctl.doctor.inspect")
-    def test_update_runs_health_checks_and_reports_failures(self, inspect, apply, checkout, *_):
+    @patch("boxctl.auth.checks", side_effect=AssertionError("sign-in probe during update"))
+    def test_update_runs_health_checks_and_reports_failures(self, _auth, inspect, apply, checkout, *_):
         inspect.return_value = [doctor.Check("T3 service", "OK", "optional")]
         self.assertEqual(cli.main(["update"]), 0)
         self.assertEqual(checkout.call_args.args[1:], (core.ROOT, core.REPO))

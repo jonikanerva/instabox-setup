@@ -1,4 +1,4 @@
-"""Local health checks shared by doctor and update."""
+"""Local installation checks shared by doctor and update, and readiness reporting."""
 
 import json
 import shutil
@@ -17,6 +17,7 @@ class Check:
     detail: str
     version: str | None = None
     path: str | None = None
+    required: bool = True
 
 
 def packages(profile):
@@ -149,7 +150,7 @@ def inspect(profile):
 
 
 def report(rows, profile, as_json):
-    issues = [r for r in rows if r.status != "OK"]
+    issues = [r for r in rows if r.required and r.status != "OK"]
     if as_json:
         print(
             json.dumps(
@@ -160,9 +161,12 @@ def report(rows, profile, as_json):
     else:
         print(f"boxctl / {profile.name}")
         for row in rows:
-            info = row.version or ""
+            info = row.version or ("" if row.required else "optional")
             if row.path:
                 info += f"  {row.path}"
             print(f"{row.status:14} {row.name:25} {info:24}  {row.detail}".rstrip())
-        print(f"{len(rows)} checks, {len(issues)} need attention")
+        if issues:
+            print(f"Not ready. Required checks needing attention: {len(issues)}")
+        else:
+            print("Ready. Installation and required sign-ins passed.")
     return int(bool(issues))

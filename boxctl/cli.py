@@ -5,7 +5,7 @@ import contextlib
 import os
 import sys
 
-from . import core, doctor, machines, maintenance
+from . import auth, core, doctor, machines, maintenance
 from .core import Failure
 
 
@@ -17,7 +17,7 @@ def parser():
     for action, description in (
         ("create", "controller: create or repair a web machine and set up SSH (may incur charges)"),
         ("update", "box: install missing tools, update the machine and check the result"),
-        ("doctor", "box: diagnose local packages, tools, services and links"),
+        ("doctor", "box: check installation and sign-ins for services and agents"),
     ):
         sub = root.add_parser(action, help=description, description=description, allow_abbrev=False)
         if action == "create":
@@ -43,7 +43,7 @@ def update(run):
         if issues or run.errors:
             run.note("Fix the reported problems and rerun boxctl update")
             return 1
-        run.note("Installation checks passed. Sign-ins are separate.")
+        run.note("Installation checks passed. Run boxctl doctor on the box to check sign-ins.")
     return int(bool(run.errors))
 
 
@@ -53,6 +53,10 @@ def execute(args, argv, run):
         if not args.json:
             run.note("Checking installation")
         rows = doctor.inspect(profile)
+        if core.supported():
+            if not args.json:
+                run.note("Checking GitHub, Railway, Neon and agent sign-ins")
+            rows.extend(auth.checks(rows))
         for row in rows:
             run.trace(f"{row.status} {row.name} ({row.detail})")
         return doctor.report(rows, profile, args.json)
