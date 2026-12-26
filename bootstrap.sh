@@ -36,12 +36,13 @@ else
   # Do not run code from a different, edited or divergent checkout on a retry.
   if [[ -L instabox-setup || ! -d instabox-setup/.git ]]; then exit 1; fi
   cd instabox-setup
-  [[ "$(git remote get-url origin)" == "$repo" ]]
-  [[ "$(git branch --show-current)" == main ]]
-  changes=$(git status --porcelain)
-  [[ -z "$changes" ]]
+  # Bash 3.2 can continue past a false [[ ... ]] even with set -e.
+  [[ "$(git remote get-url origin)" == "$repo" ]] || exit 1
+  [[ "$(git branch --show-current)" == main ]] || exit 1
+  changes=$(git status --porcelain --untracked-files=normal)
+  [[ -z "$changes" ]] || exit 1
   git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main
-  [[ "$(git rev-parse origin/main)" == "$revision" ]]
+  [[ "$(git rev-parse origin/main)" == "$revision" ]] || exit 1
   git merge-base --is-ancestor HEAD origin/main
   git merge --ff-only origin/main
 fi

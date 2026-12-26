@@ -367,9 +367,9 @@ if [[ -n "$SEED_STATE" ]]; then mkdir -p "$HOME/.t3/userdata"; fi
         git("-C", repo, "commit", "-am", "fixed")
         head = git("-C", repo, "rev-parse", "HEAD")
 
-        def resume():
+        def resume(revision=head):
             return subprocess.run(
-                ["/bin/bash", "-s", "--", head, "existing"],
+                ["/bin/bash", "-s", "--", revision, "existing"],
                 input=script.read_text(),
                 cwd=home,
                 env=env,
@@ -377,12 +377,19 @@ if [[ -n "$SEED_STATE" ]]; then mkdir -p "$HOME/.t3/userdata"; fi
                 capture_output=True,
             )
 
+        before = git("-C", checkout, "rev-parse", "HEAD")
+        git("-C", checkout, "config", "status.showUntrackedFiles", "no")
         dirty = checkout / "keep"
         dirty.write_text("local edits")
         self.assertNotEqual(resume().returncode, 0)
         self.assertEqual(dirty.read_text(), "local edits")
-        self.assertFalse((home / "attempts").exists())
         dirty.unlink()
+        git("-C", checkout, "switch", "-c", "local")
+        self.assertNotEqual(resume().returncode, 0)
+        git("-C", checkout, "switch", "main")
+        self.assertNotEqual(resume(before).returncode, 0)
+        self.assertEqual(git("-C", checkout, "rev-parse", "HEAD"), before)
+        self.assertFalse((home / "attempts").exists())
         result = resume()
         self.assertEqual(result.returncode, 0, result.stderr)
         state = home / ".t3/userdata"
