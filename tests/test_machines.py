@@ -1,4 +1,5 @@
 import io
+import json
 import os
 import subprocess
 import tempfile
@@ -21,25 +22,37 @@ def isolated_bootstrap(home):
 class MachineTests(unittest.TestCase):
     def setUp(self):
         home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.home = home
+        self.enterContext(patch.object(tempfile, "tempdir", str(home)))
         self.enterContext(patch.object(core, "STATE", home / "state"))
         self.out = self.enterContext(redirect_stdout(io.StringIO()))
-        self.enterContext(redirect_stderr(io.StringIO()))
+        self.err = self.enterContext(redirect_stderr(io.StringIO()))
         self.enterContext(patch("boxctl.core.git", return_value="abc123"))
         self.update = self.enterContext(patch("boxctl.maintenance.update_checkout", return_value=False))
         self.preflight = self.enterContext(patch("boxctl.ssh.preflight"))
         self.configure = self.enterContext(patch("boxctl.ssh.configure"))
 
+    def stream(self, output="Box setup complete\n", code=0):
+        popen = self.enterContext(patch("boxctl.machines.subprocess.Popen"))
+        process = popen.return_value.__enter__.return_value
+        process.stdout = output.splitlines(keepends=True)
+        process.returncode = code
+        return popen
+
     @patch("boxctl.machines.cloud")
     @patch("boxctl.core.supported", return_value=False)
     def test_controller_creates_only_a_clean_web_box(self, _, cloud):
+        stream = self.stream()
         cloud.side_effect = [
-            {"id": "m_fresh", "name": "box-2", "setup": {"exitCode": 0}},
+            None,
+            {"id": "m_fresh", "name": "box-2"},
             {"id": "m_fresh"},
         ]
         self.assertEqual(cli.main(["create", "box-2"]), 0)
         self.update.assert_called_once()
         self.preflight.assert_called_once_with("box-2")
-        create, config = cloud.call_args_list
+        lookup, create, config = cloud.call_args_list
+        self.assertEqual(lookup.args, ("get", "box-2"))
         self.assertEqual(config.args, ("ssh-config", "m_fresh"))
         self.configure.assert_called_once_with("box-2", "m_fresh", {"id": "m_fresh"})
         self.assertEqual(
@@ -50,6 +63,8 @@ class MachineTests(unittest.TestCase):
                 "box-2",
                 "--template",
                 "universal",
+                "--meta",
+                "boxctl=web-v1",
                 "--vcpus",
                 "2",
                 "--mem-mib",
@@ -59,30 +74,154 @@ class MachineTests(unittest.TestCase):
                 "--no-vault",
                 "--secrets",
                 "none",
-                "--setup-file",
-                "-",
             ),
         )
-        script = create.kwargs["script"]
-        self.assertLess(len(script.encode()), 64000)
-        self.assertIn("set -- abc123", script)
+        self.assertEqual(stream.call_args.args[0][-3:], ["--", "abc123", "new"])
+        self.assertIn("m_fresh", stream.call_args.args[0])
+        script = Path(stream.call_args.kwargs["stdin"].name).read_text()
         self.assertIn("bin/boxctl update", script)
         self.assertNotIn("t3 up", script)
         self.assertIn("Add environment > SSH and enter box-2", self.out.getvalue())
 
     @patch("boxctl.machines.cloud")
     def test_failed_setup_never_continues_or_deletes(self, cloud):
+        for output, code in (("", 0), ("Box setup complete", 1), ("partial", 124)):
+            cloud.reset_mock()
+            cloud.side_effect = [None, {"id": "m_x", "name": "box-2"}]
+            self.stream(output, code)
+            self.assertEqual(cli.main(["create", "box-2"]), 2)
+            self.assertEqual([c.args[0] for c in cloud.call_args_list], ["get", "create"])
+        self.assertNotIn("is ready", self.out.getvalue())
+        self.configure.assert_not_called()
+
+    @patch("boxctl.machines.cloud")
+    def test_wrong_creation_response_never_runs_a_script(self, cloud):
+        stream = self.stream()
+        for data in ({"id": "m_x", "name": "other"}, {"id": "wrong", "name": "box-2"}, {}):
+            cloud.side_effect = [None, data]
+            self.assertEqual(cli.main(["create", "box-2"]), 2)
+        stream.assert_not_called()
+
+    def machine(self, status="failed"):
+        return {
+            "id": "m_existing",
+            "name": "box-2",
+            "state": "running",
+            "template": {"id": "universal"},
+            "metadata": {"boxctl": "web-v1", "setupStatus": status},
+        }
+
+    @patch("boxctl.machines.cloud")
+    def test_retry_and_repeat_target_the_same_machine_by_id(self, cloud):
+        original = self.machine()
+        original["metadata"] = {
+            "setupStatus": "failed",
+            "setupLog": "FAILED grok (grok exited 1)\nFix the reported problems and rerun boxctl update\n",
+        }
+        for data, mode in (
+            (original, "existing"),
+            (self.machine(), "retry"),
+            (self.machine() | {"metadata": {"boxctl": "web-v1"}, "state": "paused"}, "retry"),
+        ):
+            cloud.reset_mock()
+            stream = self.stream()
+            cloud.side_effect = [data, {"id": "m_existing"}]
+            self.assertEqual(cli.main(["create", "box-2"]), 0, self.err.getvalue())
+            get, config = cloud.call_args_list
+            self.assertEqual(get.args, ("get", "box-2"))
+            self.assertEqual(stream.call_args.args[0][:3], ["instabox", "exec", "m_existing"])
+            self.assertEqual(stream.call_args.args[0][-2:], ["abc123", mode])
+            self.assertEqual(config.args, ("ssh-config", "m_existing"))
+        self.assertEqual(list(self.home.glob("*.log")), [])
+
+    @patch("boxctl.machines.cloud")
+    def test_no_changes_to_other_or_unready_machines(self, cloud):
         for data in (
-            {"id": "m_x", "name": "box-2", "setup": {"exitCode": 1}},
-            {"id": "m_x", "name": "other", "setup": {"exitCode": 0}},
-            {"id": "m_x"},
-            {"id": "wrong", "setup": {"exitCode": 0}},
+            {},
+            self.machine("running"),
+            self.machine("pending"),
+            self.machine() | {"state": "stopped"},
+            self.machine() | {"metadata": {"setupStatus": "failed", "setupLog": "unrelated"}},
+            self.machine() | {"name": "other"},
+            self.machine() | {"id": "invalid"},
+            self.machine() | {"template": {"id": "t3"}},
         ):
             cloud.reset_mock()
             cloud.return_value = data
             self.assertEqual(cli.main(["create", "box-2"]), 2)
-            cloud.assert_called_once()
-        self.assertNotIn("is ready", self.out.getvalue())
+            cloud.assert_called_once_with("get", "box-2")
+        self.configure.assert_not_called()
+
+    @patch("boxctl.machines.subprocess.run")
+    def test_only_a_confirmed_not_found_may_allocate(self, invoke):
+        for code, output in ((3, "not_found"), (4, "denied"), (75, "unavailable"), (0, "not_found")):
+            invoke.reset_mock()
+            invoke.return_value = subprocess.CompletedProcess(
+                [], code, json.dumps({"error": {"code": output}})
+            )
+            self.assertEqual(cli.main(["create", "box-2"]), 2)
+            self.assertEqual(invoke.call_count, 1)
+        invoke.return_value = subprocess.CompletedProcess([], 4, '{"error":{"code":"not_found"}}')
+        self.assertIsNone(machines.cloud("get", "box-2"))
+
+    @patch("boxctl.machines.subprocess.run")
+    def test_one_private_log_covers_create_and_remote_failure(self, invoke):
+        self.stream(
+            "Updating Debian packages\nRun sudo apt-get update\nOK rustup\nUpdating grok\n"
+            "FAILED grok (grok exited 1)\nOUTDATED grok (private)\nprivate",
+            1,
+        )
+        invoke.side_effect = [
+            subprocess.CompletedProcess([], 4, '{"error":{"code":"not_found"}}'),
+            subprocess.CompletedProcess([], 0, json.dumps(self.machine()), "private"),
+        ]
+        self.assertEqual(cli.main(["create", "box-2"]), 2)
+        (log,) = self.home.glob("*.log")
+        self.assertEqual(log.stat().st_mode & 0o777, 0o600)
+        self.assertIn("cat ", self.err.getvalue())
+        self.assertIn(str(log), self.err.getvalue())
+        self.assertIn("failed during grok", self.err.getvalue())
+        text = log.read_text()
+        for stage in (
+            "Looking up box-2",
+            "Creating box-2",
+            "Run sudo apt-get update",
+            "OK rustup",
+            "FAILED grok exit 1",
+            "OUTDATED grok",
+        ):
+            self.assertIn(stage, text)
+        self.assertIn("Updating Debian packages", self.out.getvalue())
+        self.assertIn("Updating grok", self.out.getvalue())
+        self.assertNotIn("private", text + self.err.getvalue() + self.out.getvalue())
+        self.configure.assert_not_called()
+
+    @patch("boxctl.machines.subprocess.run")
+    def test_failed_retry_never_creates_or_configures_ssh(self, invoke):
+        stream = self.stream("FAILED grok (private)", 1)
+        invoke.return_value = subprocess.CompletedProcess([], 0, json.dumps(self.machine()))
+        self.assertEqual(cli.main(["create", "box-2"]), 2)
+        invoke.assert_called_once()
+        self.assertEqual(
+            stream.call_args.args[0],
+            [
+                "instabox",
+                "exec",
+                "m_existing",
+                "--timeout",
+                "600",
+                "--stdin",
+                "--stream",
+                "--",
+                "bash",
+                "-s",
+                "--",
+                "abc123",
+                "retry",
+            ],
+        )
+        self.assertIn("failed during grok", self.err.getvalue())
+        self.configure.assert_not_called()
 
     @patch("boxctl.machines.cloud")
     def test_unpublished_code_never_allocates(self, cloud):
@@ -115,13 +254,14 @@ class MachineTests(unittest.TestCase):
 
     @patch("boxctl.machines.cloud")
     def test_failed_ssh_never_claims_success_or_deletes_the_box(self, cloud):
-        cloud.side_effect = [{"id": "m_new", "name": "box-2", "setup": {"exitCode": 0}}, {}]
+        self.stream()
+        cloud.side_effect = [None, {"id": "m_new", "name": "box-2"}, {}]
         self.configure.side_effect = core.Failure("login PATH")
         with redirect_stderr(io.StringIO()) as err:
             self.assertEqual(cli.main(["create", "box-2"]), 2)
         self.assertIn("box-2 exists", err.getvalue())
         self.assertNotIn("is ready", self.out.getvalue())
-        self.assertEqual(cloud.call_count, 2)
+        self.assertEqual(cloud.call_count, 3)
 
     def test_removed_commands_and_flags_are_not_accepted(self):
         for args in (
@@ -195,6 +335,63 @@ if [[ -n "$SEED_STATE" ]]; then mkdir -p "$HOME/.t3/userdata"; fi
                 )
                 self.assertEqual(result.returncode, expected, result.stderr)
                 self.assertEqual((home / "updated").exists(), revision == "abc123")
+
+    def test_resume_fast_forwards_a_clean_checkout_and_preserves_later_sign_ins(self):
+        home = self.home.resolve()
+        repo = home / "source" / "instabox-setup"
+        checkout = home / "instabox-setup"
+        env = {"HOME": str(home), "PATH": os.defpath, "GIT_CONFIG_NOSYSTEM": "1"}
+        script = isolated_bootstrap(home)
+        script.write_text(
+            script.read_text().replace("https://github.com/jonikanerva/instabox-setup.git", str(repo))
+        )
+
+        def git(*args):
+            return subprocess.check_output(
+                ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", *args],
+                env=env,
+                cwd=home,
+                stderr=subprocess.PIPE,
+                text=True,
+            ).strip()
+
+        git("init", "-b", "main", repo)
+        (repo / "bin").mkdir()
+        stub = repo / "bin/boxctl"
+        stub.write_text("#!/bin/bash\nexit 99\n")
+        stub.chmod(0o755)
+        git("-C", repo, "add", "bin/boxctl")
+        git("-C", repo, "commit", "-m", "old")
+        git("clone", repo, checkout)
+        stub.write_text('#!/bin/bash\nset -eu\necho "$BOXCTL_PROVISION $1" >> "$HOME/attempts"\n')
+        git("-C", repo, "commit", "-am", "fixed")
+        head = git("-C", repo, "rev-parse", "HEAD")
+
+        def resume():
+            return subprocess.run(
+                ["/bin/bash", "-s", "--", head, "existing"],
+                input=script.read_text(),
+                cwd=home,
+                env=env,
+                text=True,
+                capture_output=True,
+            )
+
+        dirty = checkout / "keep"
+        dirty.write_text("local edits")
+        self.assertNotEqual(resume().returncode, 0)
+        self.assertEqual(dirty.read_text(), "local edits")
+        self.assertFalse((home / "attempts").exists())
+        dirty.unlink()
+        result = resume()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        state = home / ".t3/userdata"
+        state.mkdir(parents=True)
+        self.assertEqual(resume().returncode, 0)
+        self.assertTrue(state.is_dir())
+        self.assertEqual((home / "attempts").read_text().splitlines(), ["existing update"] * 2)
+        if (home / ".profile").exists():
+            self.assertEqual((home / ".profile").read_text().count(".local/bin"), 1)
 
     def test_fresh_machine_guard_precedes_git_and_setup(self):
         for artifact in (

@@ -1,6 +1,7 @@
 import io
 import json
 import subprocess
+import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -65,11 +66,14 @@ class DoctorTests(unittest.TestCase):
     @patch("boxctl.core.supported", return_value=False)
     @patch("boxctl.core.probe")
     def test_other_os_returns_json_without_running_commands(self, probe, _):
+        home = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.object(tempfile, "tempdir", home))
         stream = io.StringIO()
         with redirect_stdout(stream):
             self.assertEqual(cli.main(["doctor", "--json"]), 1)
         result = json.loads(stream.getvalue())
         self.assertEqual(result["checks"][0]["name"], "platform")
+        self.assertIn("BROKEN platform", next(Path(home).glob("boxctl-doctor-*.log")).read_text())
         probe.assert_not_called()
 
     @patch("boxctl.core.probe")

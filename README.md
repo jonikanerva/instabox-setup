@@ -1,12 +1,12 @@
 # instabox-setup
 
 Use `boxctl` to create and maintain Debian 13 amd64 web development machines.
-Each box starts from a fresh `universal` template. T3 Code for Mac connects
+Each new box starts from a fresh `universal` template. T3 Code for Mac connects
 over SSH and manages the remote runtime. Every machine gets its own T3 home.
 
 | Where | Command | Result |
 | --- | --- | --- |
-| Mac | `boxctl create box-2` | Create the box, install the web tools and verify its SSH alias |
+| Mac | `boxctl create box-2` | Create or repair the box and verify its SSH alias |
 | Linux box | `boxctl update` | Install missing tools, update the system and check local health |
 | Linux box | `boxctl doctor` | Diagnose local problems without installing or upgrading anything |
 
@@ -46,6 +46,10 @@ a different size or template.
 boxctl create box-2 --dry-run
 boxctl create box-2
 ```
+
+The terminal shows the current step as setup runs. Boxctl streams the
+bootstrap script through `instabox exec` on the selected machine. Keep the
+terminal open until the SSH check finishes.
 
 Once the SSH check passes, open **Settings → Environments → Add environment
 → SSH** in T3 Code for Mac and enter `box-2`. T3 downloads its runtime to
@@ -87,11 +91,36 @@ paused box. Disconnect unused environments in T3 to avoid repeated wakeups.
 Use `instabox resume box-2` after a manual pause or `instabox start box-2`
 after a stop.
 
-InstaBox limits the setup script to ten minutes. A setup or SSH error can
-leave a billable machine. Check `instabox get box-2` before retrying. For a
-failed SSH check, test `ssh box-2` and the remote login PATH. Use
-`instabox ssh box-2` for direct maintenance even if alias setup failed.
-Deleting a box also deletes its local T3 history and files. Save work first.
+### Retry an interrupted installation
+
+Run `boxctl create box-2` again on the Mac. Only a confirmed missing name
+starts a new billable machine. A lookup error stops the command. The
+controller checks the template and the boxctl metadata tag before it uses
+the existing machine ID. It refuses unrelated machines and setups in progress.
+The first release did not set a tag. For those machines, a failed boxctl
+update in the setup log and a clean setup checkout are both required.
+
+On a retry, boxctl fast-forwards the clean checkout, checks local health,
+repairs missing or broken components, then verifies SSH again. It preserves
+sign-ins and T3 state after initial setup. On boxes from the first release, the original InstaBox
+`setupStatus` describes the first script and can still say `failed` after a
+successful repair. Check for `box-2 is ready` and run `boxctl doctor` on the
+box. Use `boxctl update` for a full upgrade.
+
+InstaBox limits each setup attempt to ten minutes. A failed attempt can
+leave a billable machine. Use `instabox get box-2` to inspect it and
+`instabox ssh box-2` for direct access if alias setup failed. Deleting a
+box also deletes its local T3 history and files. Save work first.
+
+### Failure logs
+
+Each real command opens one private log in the system temporary directory.
+On failure it prints a `cat` command on stderr. The Mac's `create` log
+includes the Linux steps as InstaBox streams them. Logs show
+steps, package names, exit codes and recognised errors. They exclude raw
+tool output and credentials. A successful run removes its own log.
+Earlier failure logs remain until you or the system remove them. Dry runs
+do not write logs.
 
 See [T3 desktop-managed SSH](https://t3.codes/docs/remote-access),
 [InstaBox SSH](https://instabox.sh/docs/access/ssh) and
@@ -122,14 +151,15 @@ boxctl doctor --json
   The [web tools](profiles/web.toml) add Docker, PostgreSQL clients,
   browser libraries, Railway and Neon. Existing npm tools keep
   their known prefix. New ones use a user-owned prefix. Vendor installers
-  run as the user. Sign in to your services on each machine as needed.
+  run as the user. The unified Grok installer upgrades stock Grok 1.x.
+  Later updates use `grok update`. Sign in to services on each machine as needed.
 - T3 Desktop manages the T3 runtime. Projects own their runtime pins and
   headless browser installations. Boxctl leaves existing T3 services,
   desktop environments and browsers alone. InstaBox owns the kernel and
   system Node/npm.
 - `update` runs the same checks as `doctor` after maintenance. Independent
   steps can finish after an error. Fix the reported problem and rerun
-  `update`. The per-user lock and summary log are in `~/.local/state/boxctl`.
+  `update`. The per-user lock is in `~/.local/state/boxctl`.
   Schedule updates yourself. There is no automatic rollback.
 
 `doctor` checks local packages, CLI versions, disk space, Docker, competing T3

@@ -15,6 +15,7 @@ class Isolated(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.home = Path(temp.name)
+        self.enterContext(patch.object(tempfile, "tempdir", temp.name))
         for name, value in (
             ("HOME", self.home),
             ("AGENTS", self.home / "agent-setup"),
@@ -63,10 +64,15 @@ class MaintenanceTests(Isolated):
         self.assertEqual(dest.readlink(), self.home / "missing")
 
     def test_log_excludes_process_output(self):
+        self.run_steps.start("update")
         with patch("boxctl.maintenance.subprocess.run") as invoke:
-            invoke.return_value = subprocess.CompletedProcess([], 1, "do not record", "private")
+            invoke.return_value = subprocess.CompletedProcess(
+                [], 1, "do not record", "private permission denied"
+            )
             self.run_steps.step("test", lambda r: r.command("test"))
-        log = (self.home / "maintenance.log").read_text()
+        self.run_steps.finish(False)
+        log = next(self.home.glob("boxctl-update-*.log")).read_text()
+        self.assertIn("permission denied", log)
         self.assertIn("FAILED", log)
         self.assertNotIn("private", log)
         self.assertNotIn("do not record", log)
@@ -94,12 +100,53 @@ class MaintenanceTests(Isolated):
             maintenance.apt(run, core.Profile("test", {}, {}))
         self.assertNotIn("upgrade", [call.args[-1] for call in run.command.call_args_list])
 
+    def test_missing_and_stock_grok_use_unified_installer(self):
+        for path in (None, "/usr/local/bin/grok"):
+            with (
+                self.subTest(path=path),
+                patch("boxctl.core.binary", return_value=path),
+                patch("boxctl.doctor.version_of", return_value="1.0.116"),
+            ):
+                run = Mock(dry=False)
+                maintenance.tool(run, "grok", "vendor")
+                download, install = run.command.call_args_list
+                self.assertEqual(download.args[-1], "https://x.ai/cli/unified/install.sh")
+                self.assertEqual(install.args, ("/bin/bash", download.args[-2]))
+
     @patch("boxctl.core.binary", return_value="/usr/local/bin/grok")
-    @patch("boxctl.doctor.version_of", return_value="1.0.116")
-    def test_legacy_grok_uses_unified_channel(self, *_):
-        run = Mock()
-        maintenance.tool(run, "grok", "vendor")
-        run.command.assert_called_once_with("/usr/local/bin/grok", "update", "--channel", "unified")
+    def test_grok_updates_in_place_only_after_migration(self, _):
+        run = Mock(dry=False)
+        with patch("boxctl.doctor.version_of", return_value=None):
+            with self.assertRaises(core.Failure):
+                maintenance.tool(run, "grok", "vendor")
+        run.command.assert_not_called()
+        with patch("boxctl.doctor.version_of", return_value="2.0.25"):
+            maintenance.tool(run, "grok", "vendor")
+        run.command.assert_called_once_with("/usr/local/bin/grok", "update")
+
+    @patch.dict(os.environ, BOXCTL_PROVISION="existing")
+    @patch("boxctl.doctor.inspect")
+    def test_retry_only_repairs_unhealthy_steps(self, inspect):
+        run = Mock(dry=False)
+        profile = core.profile("web")
+        inspect.return_value = [doctor.Check("grok", "OUTDATED", "stock")]
+        maintenance.apply(run, profile)
+        run.step.assert_called_once_with("grok", maintenance.tool, "grok", "vendor")
+        run.reset_mock()
+        inspect.return_value = [doctor.Check("grok", "OK", "unified")]
+        maintenance.apply(run, profile)
+        run.step.assert_not_called()
+
+    def test_success_removes_only_this_runs_log(self):
+        old = self.home / "boxctl-update-previous.log"
+        old.write_text("previous failure")
+        self.run_steps.start("update")
+        path = Path(self.run_steps.log.name)
+        self.run_steps.trace("first phase")
+        self.assertIn("first phase", path.read_text())
+        self.run_steps.finish(True)
+        self.assertFalse(path.exists())
+        self.assertEqual(old.read_text(), "previous failure")
 
     def test_npm_wrapper_uses_system_node(self):
         run = Mock(dry=False)
@@ -143,7 +190,7 @@ class MaintenanceTests(Isolated):
         self.assertEqual(apply.call_args.args[1], core.profile("web"))
         inspect.return_value = [doctor.Check("Docker", "BROKEN", "unavailable")]
         self.assertEqual(cli.main(["update"]), 1)
-        self.assertIn("BROKEN Docker", (self.home / "maintenance.log").read_text())
+        self.assertIn("BROKEN Docker", next(self.home.glob("boxctl-update-*.log")).read_text())
 
 
 class RepositoryTests(Isolated):
