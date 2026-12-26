@@ -9,9 +9,13 @@ over SSH and manages the remote runtime. Every machine gets its own T3 home.
 | Mac | `boxctl create box-2` | Create or repair the box and verify its SSH alias |
 | Linux box | `boxctl update` | Install missing tools, update the system and check local health |
 | Linux box | `boxctl doctor` | Check installation and sign-ins, then show how to finish setup |
+| Linux box | `boxctl login <name>` | Sign in to one service or agent and verify the session |
 
 Use `--dry-run` with `create` or `update` for a preview without changing
-files or contacting InstaBox. Use `boxctl doctor --json` for agents.
+files or contacting InstaBox. On the box, `update` shows progress and
+`doctor` lists the steps left to take. Use `boxctl doctor --json` for all
+checks, versions and paths. Set `NO_COLOR=1` to turn off terminal colors.
+Pipes, logs and JSON output always use plain text.
 
 ## Set up the Mac once
 
@@ -64,45 +68,50 @@ SSH verifies access to the machine. Each box still needs its own CLI
 sign-ins. From the Mac, run `ssh box-2` or open a terminal in that T3
 environment. Run `boxctl doctor` there as the development user.
 
-Sign in to **all three services** and **at least one agent**. Run only
-the commands you need, one at a time **on the box**. Open the links on
-your Mac and follow each prompt. Keep login URLs, codes and tokens out
-of chat and logs.
+Sign in to **all three services** and **at least one agent**. Run the
+commands that `doctor` shows, one at a time in the box terminal.
+Open any sign-in links on your Mac. Keep login URLs, codes and tokens
+out of chat and logs.
 
 | Service | Run on the box |
 | --- | --- |
-| [GitHub](https://cli.github.com/manual/gh_auth_login) | `gh auth login --hostname github.com --git-protocol https --web` |
-| [Railway](https://docs.railway.com/cli/login) | `railway login --browserless` |
-| [Neon](https://neon.com/docs/cli/login) | `neon login` with [SSH forwarding](#neon-over-ssh) |
+| [GitHub](https://cli.github.com/manual/gh_auth_login) | `boxctl login github` |
+| [Railway](https://docs.railway.com/cli/login) | `boxctl login railway` |
+| [Neon](#save-a-neon-api-key) | `boxctl login neon` |
 
 | Agent | Run on the box |
 | --- | --- |
-| [Codex](https://learn.chatgpt.com/docs/auth?surface=cli) | `codex login --device-auth` |
-| [Claude Code](https://code.claude.com/docs/en/cli-reference) | `claude auth login` |
-| Grok Build | `grok login --device-auth` |
-| [Antigravity](https://antigravity.google/docs/install/?tab=cli) | `agy login --no-browser` |
+| [Codex](https://learn.chatgpt.com/docs/auth?surface=cli) | `boxctl login codex` |
+| [Claude Code](https://code.claude.com/docs/en/cli-reference) | `boxctl login claude` |
+| Grok Build | `boxctl login grok` |
+| [Antigravity](https://antigravity.google/docs/install/?tab=cli) | `boxctl login agy` |
 
 Run `boxctl doctor` again. **Ready** means the installation and required
 sign-ins passed. Other agents can stay signed out. If a check says
 `UNKNOWN`, follow its hint and retry. Recreating the box is unnecessary.
 The InstaBox account stays on the Mac.
 
-#### Neon over SSH
+#### Save a Neon API key
 
-Neon sends the browser back to a temporary port on the machine running
-the CLI. Connect that port to your Mac before opening the sign-in link.
+Use a key you already have or [create a key in the Neon Console](https://console.neon.tech/app/settings/api-keys)
+on your Mac. One key can work on multiple boxes. A separate key per box
+lets you revoke access to one machine independently.
 
-1. Run `neon login` on the box and keep it running. In the printed URL,
-   find the port after `127.0.0.1%3A` or `127.0.0.1:` in `redirect_uri`.
-2. In a **second Mac terminal**, replace both instances of `45678` with
-   that port and replace `box-2` with your SSH alias. Keep this command running.
+Run this in an interactive terminal **on the box**. Paste the key only
+at the hidden prompt and press Enter.
 
-   ```sh
-   ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:45678:127.0.0.1:45678 box-2
-   ```
+```sh
+boxctl login neon
+```
 
-3. Open the original Neon link on the Mac. When the box confirms sign-in,
-   press Ctrl+C in the second Mac terminal to close the tunnel.
+Boxctl sends the key to `neon profile create DEFAULT --api-key -` through
+standard input. The key stays out of command arguments, shell history,
+environment variables and boxctl logs. The Neon CLI saves the key in the
+user's `DEFAULT` profile and replaces any previous credential there.
+
+If the environment already supplies `NEON_API_KEY` as a secret, skip the
+profile command. [The Neon CLI](https://neon.com/docs/cli/login) uses the
+environment variable first. Boxctl never distributes keys to new machines.
 
 ### What creation changes
 
@@ -212,8 +221,9 @@ boxctl doctor --json
 `doctor` checks local packages, CLI versions, disk space, Docker, competing T3
 services, Git checkouts and links. It uses the last fetched Git refs.
 It also runs bounded, non-interactive CLI status checks. These can contact
-providers. Boxctl never starts a login, submits an agent prompt or prints
-raw provider responses. A CLI can report a local session without checking
+providers. Only `boxctl login` starts a sign-in. The provider CLI can show
+private prompts in your terminal. Boxctl does not log them. The checks
+never submit an agent prompt. A CLI can report a local session without checking
 its expiry online. Project permissions, quotas and access to individual
 models are outside the check.
 

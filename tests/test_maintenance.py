@@ -34,6 +34,43 @@ class Isolated(unittest.TestCase):
 
 
 class MaintenanceTests(Isolated):
+    @patch.dict(os.environ, {"TERM": "xterm-256color", "BOXCTL_PROVISION": ""})
+    def test_update_groups_progress_and_keeps_plain_details_in_log(self):
+        os.environ.pop("NO_COLOR", None)
+        output = io.StringIO()
+        output.isatty = lambda: True
+        run = self.run_steps
+        with redirect_stdout(output):
+            run.start("update")
+            run.note("Install git, gh", short="Installing missing packages (2)")
+            run.tool_progress("Checking", "node")
+            run.tool_progress("Updating", "grok")
+            run.step("grok", Mock(side_effect=core.Failure("grok exited 1")))
+            run.tool_progress("Installing", "neon")
+            run.note("Checking installation")
+            run.finish(False)
+        visible = output.getvalue()
+        self.assertIn("Installing missing packages (2)", visible)
+        self.assertNotIn("Install git, gh", visible)
+        self.assertIn("node  grok\n", visible)
+        self.assertIn("\033[1;31mFAILED grok (grok exited 1)", visible)
+        self.assertIn("neon\n", visible)
+        log = next(self.home.glob("*.log")).read_text()
+        self.assertNotIn("\033", log)
+        for line in ("Install git, gh", "Checking node", "Updating grok", "FAILED grok", "Installing neon"):
+            self.assertIn(line, log)
+
+    @patch.dict(os.environ, {"BOXCTL_PROVISION": "new"})
+    def test_bootstrap_tool_progress_preserves_plain_stream_protocol(self):
+        output = io.StringIO()
+        output.isatty = lambda: True
+        with redirect_stdout(output):
+            run = self.run_steps
+            run.start("update")
+            run.step("grok", lambda r: r.tool_progress("Updating", "grok"))
+            run.finish(True)
+        self.assertEqual(output.getvalue(), "Updating grok\nOK grok\n")
+
     def test_exclusive_lock(self):
         with maintenance.lock(self.home):
             with self.assertRaises(core.Failure), maintenance.lock(self.home):

@@ -11,7 +11,7 @@ import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import core, doctor
+from . import core, doctor, terminal
 from .core import Failure
 
 STAGES = {
@@ -51,6 +51,8 @@ class Run:
         self.errors = []
         self.log = None
         self.remote = False
+        self.compact = False
+        self.tool_line = False
 
     def start(self, action):
         # The controller collects a bootstrap update through the setup result.
@@ -59,6 +61,7 @@ class Run:
             "retry",
             "existing",
         )
+        self.compact = action == "update" and not self.dry and not self.remote
         if not self.dry and not self.remote:
             self.log = tempfile.NamedTemporaryFile(
                 "w", prefix=f"boxctl-{action}-", suffix=".log", delete=False
@@ -78,11 +81,30 @@ class Run:
             if success:
                 path.unlink(missing_ok=True)
             else:
+                sys.stdout.flush()
                 print(f"boxctl log: cat {shlex.quote(str(path))}", file=sys.stderr)
 
-    def note(self, text):
-        print(("PLAN " if self.dry else "") + text, flush=True)
+    def note(self, text, *, color=None, short=None):
         self.trace(text)
+        if self.compact:
+            if self.tool_line:
+                print()
+                self.tool_line = False
+            text = short or text
+            if not color:
+                text = terminal.style(">", "cyan") + " " + text
+        if color and not self.remote and not self.dry:
+            text = terminal.style(text, color)
+        print(("PLAN " if self.dry else "") + text, flush=True)
+
+    def tool_progress(self, action, name):
+        if not self.compact:
+            self.note(f"{action} {name}")
+            return
+        self.trace(f"{action} {name}")
+        # Append names as work starts, without terminal cursor controls.
+        print(f"  {name}", end="", flush=True)
+        self.tool_line = True
 
     def step(self, title, function, *args):
         try:
@@ -95,7 +117,7 @@ class Run:
         except (Failure, OSError) as exc:
             reason = str(exc) if isinstance(exc, Failure) else type(exc).__name__
             self.errors.append(title)
-            self.note(f"FAILED {title} ({reason})")
+            self.note(f"FAILED {title} ({reason})", color="red")
 
     def command(self, *args, env=None, timeout=1200):
         if self.dry:
@@ -233,7 +255,7 @@ def apt(run, profile):
     cmd = ("sudo", "-n", "/usr/bin/apt-get")
     run.command(*cmd, "-o", "APT::Update::Error-Mode=any", "update")
     if missing:
-        run.note("Install " + ", ".join(missing))
+        run.note("Install " + ", ".join(missing), short=f"Installing missing packages ({len(missing)})")
         run.command(*cmd, "--no-remove", "-y", "install", *missing)
     if not run.dry:
         candidates = apt_candidates()
@@ -314,7 +336,7 @@ def npm_install(run, name, package, path):
 def tool(run, name, method):
     path = core.binary(name)
     action = "Checking" if method == "image" else ("Updating" if path else "Installing")
-    run.note(f"{action} {name}")
+    run.tool_progress(action, name)
     if not path and method == "image":
         raise Failure("missing image prerequisite, check the universal template")
     if path and name in ("node", "npm"):
@@ -366,6 +388,8 @@ def apply(run, profile):
         or any(i.startswith(("link .claude/", "link .agents/", "link .codex/")) for i in issues)
     ):
         run.step("Agent roles and skills", link_agents)
+    if run.compact:
+        run.note("Checking and updating tools")
     for name, method in profile.tools.items():
         if issues is None or name in issues:
             run.step(name, tool, name, method)

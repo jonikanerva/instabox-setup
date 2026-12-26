@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from . import core
+from . import core, terminal
 
 
 @dataclass
@@ -149,7 +149,8 @@ def inspect(profile):
     return rows
 
 
-def report(rows, profile, as_json):
+def report(installation, sign_ins, profile, as_json):
+    rows = installation + sign_ins
     issues = [r for r in rows if r.required and r.status != "OK"]
     if as_json:
         print(
@@ -159,14 +160,5 @@ def report(rows, profile, as_json):
             )
         )
     else:
-        print(f"boxctl / {profile.name}")
-        for row in rows:
-            info = row.version or ("" if row.required else "optional")
-            if row.path:
-                info += f"  {row.path}"
-            print(f"{row.status:14} {row.name:25} {info:24}  {row.detail}".rstrip())
-        if issues:
-            print(f"Not ready. Required checks needing attention: {len(issues)}")
-        else:
-            print("Ready. Installation and required sign-ins passed.")
+        terminal.summary(installation, sign_ins, not issues, profile)
     return int(bool(issues))

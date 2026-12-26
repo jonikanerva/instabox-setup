@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import subprocess
 import tempfile
 import unittest
@@ -53,20 +54,28 @@ class SignInTests(unittest.TestCase):
         self.assertLessEqual(timeout, 15)
         return self.sessions[Path(path).name]
 
-    def run_doctor(self, expected, *args):
+    def run_doctor(self, expected, *args, tty=False):
         out, err = io.StringIO(), io.StringIO()
+        out.isatty = lambda: tty
         with redirect_stdout(out), redirect_stderr(err):
             self.assertEqual(cli.main(["doctor", *args]), expected)
         logs = "".join(path.read_text() for path in self.home.glob("*.log"))
         self.assertNotIn("private", out.getvalue() + err.getvalue() + logs)
+        self.assertNotIn("\033", logs)
         return out.getvalue()
 
     def test_fresh_box_shows_exact_commands_and_keeps_sanitized_log(self):
         output = self.run_doctor(1)
         self.assertIn("Not ready", output)
+        self.assertIn("1. Sign in to each listed service", output)
+        self.assertNotIn("neon login", output)
+        self.assertIn("2. Choose ONE agent", output)
+        self.assertIn("3. Run boxctl doctor again", output)
+        self.assertNotIn("SIGNED_OUT", output)
+        self.assertNotIn(str(self.home), output)
         self.assertIn("SIGNED_OUT Agent sign-in", next(self.home.glob("*.log")).read_text())
-        for _, hint in (auth.SERVICES | auth.AGENTS).values():
-            self.assertIn(hint, output)
+        for name in ("github", "railway", "neon", "codex", "claude", "grok", "agy"):
+            self.assertIn(f"boxctl login {name}", output)
         commands = {(Path(call.args[0]).name, *call.args[1:]) for call in self.probe.call_args_list}
         self.assertEqual(
             commands,
@@ -80,6 +89,35 @@ class SignInTests(unittest.TestCase):
                 ("agy", "login", "--status"),
             },
         )
+
+    def test_only_remaining_actions_are_numbered_and_ready_is_short(self):
+        self.sessions = SIGNED_OUT | {k: SIGNED_IN[k] for k in ("gh", "railway", "codex")}
+        output = self.run_doctor(1)
+        self.assertIn("1. Sign in to each listed service", output)
+        self.assertIn("boxctl login neon", output)
+        self.assertIn("2. Run boxctl doctor again", output)
+        self.assertNotIn("boxctl login github", output)
+        self.assertNotIn("boxctl login claude", output)
+        self.sessions["neon"] = SIGNED_IN["neon"]
+        output = self.run_doctor(0)
+        self.assertIn("Ready", output)
+        self.assertIn("GitHub, Railway, Neon, Codex", output)
+        self.assertEqual(len(output.splitlines()), 3)
+        self.assertNotIn("boxctl login", output)
+
+    @patch.dict(os.environ, {"TERM": "xterm-256color"})
+    def test_color_is_only_for_interactive_text(self):
+        os.environ.pop("NO_COLOR", None)
+        self.assertIn("\033[", self.run_doctor(1, tty=True))
+        self.assertNotIn("\033", self.run_doctor(1))
+        report = json.loads(self.run_doctor(1, "--json", tty=True))
+        self.assertEqual(report["checks"][0]["path"], str(self.home / "gh"))
+        self.assertEqual(len(report["checks"]), len(self.installed) + 8)
+        os.environ["NO_COLOR"] = "1"
+        self.assertNotIn("\033", self.run_doctor(1, tty=True))
+        del os.environ["NO_COLOR"]
+        os.environ["TERM"] = "dumb"
+        self.assertNotIn("\033", self.run_doctor(1, tty=True))
 
     def test_any_one_agent_suffices_but_none_does_not(self):
         for agent in ("codex", "claude", "grok", "agy"):
@@ -110,7 +148,7 @@ class SignInTests(unittest.TestCase):
         self.sessions = SIGNED_IN | {"railway": None, "grok": result(0, "private garbage")}
         output = self.run_doctor(1)
         self.assertIn("UNKNOWN", output)
-        self.assertNotIn("railway login", output)
+        self.assertNotIn("boxctl login railway", output)
         self.assertEqual(auth.status("gh", result(1, "connection refused")), "UNKNOWN")
         expired = result(1, "To re-authenticate, run: gh auth login -h github.com")
         self.assertEqual(auth.status("gh", expired), "SIGNED_OUT")
@@ -123,5 +161,9 @@ class SignInTests(unittest.TestCase):
     def test_skip_unusable_tool_and_keep_installation_failure(self):
         self.sessions = SIGNED_IN.copy()
         self.installed[-1].status = "BROKEN"
-        self.assertIn("fix installation", self.run_doctor(1))
+        output = self.run_doctor(1)
+        self.assertIn("fix installation", output)
+        self.assertIn("BROKEN  agy", output)
+        self.assertNotIn("boxctl login agy", output)
+        self.assertIn("boxctl update", output)
         self.assertEqual(self.probe.call_count, 6)
