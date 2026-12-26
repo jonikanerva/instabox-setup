@@ -27,7 +27,8 @@ def style(text, color, *, stream=None):
 
 def summary(installation, sign_ins, ready, profile):
     problems = {row.name: row for row in installation if row.required and row.status != "OK"}
-    signed_in, unknown, services, choices = [], [], [], []
+    signed_in, unknown = [], []
+    services, choices, optional = [], [], []
     if sign_ins:
         # The final check combines the individual agent results into one requirement.
         *providers, agents = sign_ins
@@ -36,8 +37,11 @@ def summary(installation, sign_ins, ready, profile):
             label = LABELS.get(name, name)
             if row.status == "OK":
                 signed_in.append(label)
-            elif name in problems or (not row.required and agents.status == "OK"):
+            elif name in problems:
                 continue
+            elif not row.required and agents.status == "OK":
+                if row.status == "SIGNED_OUT":
+                    optional.append(row.detail)
             elif row.status == "UNKNOWN":
                 unknown.append(label)
             elif row.required:
@@ -53,8 +57,7 @@ def summary(installation, sign_ins, ready, profile):
     for row in installation:
         if row.status == "WARN":
             print(f"{style('WARN', 'yellow')}  {row.name}  {row.detail}")
-    if ready:
-        return
+
     steps = 0
 
     def step(title):
@@ -80,4 +83,10 @@ def summary(installation, sign_ins, ready, profile):
             step(title)
             for label, command in commands:
                 print(f"   {label:12} {style(command, 'cyan')}")
-    step("Run boxctl doctor again")
+    if not ready:
+        step("Run boxctl doctor again")
+    if optional:
+        print()
+        print(style("Optional agent sign-ins", "bold"))
+        for command in optional:
+            print(style(command, "cyan"))

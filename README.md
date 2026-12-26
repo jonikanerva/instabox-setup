@@ -97,9 +97,12 @@ out of chat and logs.
 | [Antigravity](https://antigravity.google/docs/install/?tab=cli) | `boxctl login agy` |
 
 Run `boxctl doctor` again. **Ready** means the installation and required
-sign-ins passed. Other agents can stay signed out. If a check says
-`UNKNOWN`, follow its hint and retry. Recreating the box is unnecessary.
-The InstaBox account stays on the Mac.
+sign-ins passed. Once you sign in to one agent, `doctor` lists the remaining
+signed-out agents under **Optional agent sign-ins**. Each login command
+appears on its own line so you can copy it directly.
+
+If a check says `UNKNOWN`, follow its hint and retry. Recreating the box
+is unnecessary. The InstaBox account stays on the Mac.
 
 #### Save a Neon API key
 

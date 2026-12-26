@@ -71,6 +71,7 @@ class SignInTests(unittest.TestCase):
         self.assertNotIn("neon login", output)
         self.assertIn("2. Choose ONE agent", output)
         self.assertIn("3. Run boxctl doctor again", output)
+        self.assertNotIn("Optional agent sign-ins", output)
         self.assertNotIn("SIGNED_OUT", output)
         self.assertNotIn(str(self.home), output)
         self.assertIn("SIGNED_OUT Agent sign-in", next(self.home.glob("*.log")).read_text())
@@ -90,18 +91,37 @@ class SignInTests(unittest.TestCase):
             },
         )
 
-    def test_only_remaining_actions_are_numbered_and_ready_is_short(self):
+    def test_optional_agents_follow_numbered_steps(self):
         self.sessions = SIGNED_OUT | {k: SIGNED_IN[k] for k in ("gh", "railway", "codex")}
         output = self.run_doctor(1)
-        self.assertIn("1. Sign in to each listed service", output)
-        self.assertIn("boxctl login neon", output)
-        self.assertIn("2. Run boxctl doctor again", output)
+        steps, optional = output.split("Optional agent sign-ins\n")
+        self.assertIn("1. Sign in to each listed service", steps)
+        self.assertIn("boxctl login neon", steps)
+        self.assertTrue(steps.rstrip().endswith("2. Run boxctl doctor again"))
         self.assertNotIn("boxctl login github", output)
-        self.assertNotIn("boxctl login claude", output)
-        self.sessions["neon"] = SIGNED_IN["neon"]
+        self.assertNotIn("boxctl login codex", output)
+        self.assertEqual(
+            optional.splitlines(),
+            ["boxctl login claude", "boxctl login grok", "boxctl login agy"],
+        )
+
+    def test_ready_ends_with_one_copyable_command_per_signed_out_agent(self):
+        for missing in (("agy",), ("codex", "claude", "agy")):
+            with self.subTest(missing=missing):
+                self.sessions = SIGNED_IN | {name: SIGNED_OUT[name] for name in missing}
+                output = self.run_doctor(0)
+                self.assertIn("Ready  |  Installation OK", output)
+                self.assertIn("Signed in  GitHub, Railway, Neon", output)
+                self.assertNotIn("Run boxctl doctor again", output)
+                summary, commands = output.split("Optional agent sign-ins\n")
+                self.assertNotIn("boxctl login", summary)
+                self.assertEqual(
+                    commands.splitlines(), [f"boxctl login {name}" for name in missing]
+                )
+
+    def test_ready_stays_short_without_optional_commands(self):
+        self.sessions = SIGNED_IN.copy()
         output = self.run_doctor(0)
-        self.assertIn("Ready", output)
-        self.assertIn("GitHub, Railway, Neon, Codex", output)
         self.assertEqual(len(output.splitlines()), 3)
         self.assertNotIn("boxctl login", output)
 
@@ -149,6 +169,8 @@ class SignInTests(unittest.TestCase):
         output = self.run_doctor(1)
         self.assertIn("UNKNOWN", output)
         self.assertNotIn("boxctl login railway", output)
+        self.assertNotIn("boxctl login grok", output)
+        self.assertNotIn("Optional agent sign-ins", output)
         self.assertEqual(auth.status("gh", result(1, "connection refused")), "UNKNOWN")
         expired = result(1, "To re-authenticate, run: gh auth login -h github.com")
         self.assertEqual(auth.status("gh", expired), "SIGNED_OUT")
