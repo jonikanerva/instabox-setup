@@ -140,7 +140,7 @@ def setup(run, name, machine, revision, mode):
                     if action == "OK":
                         run.trace(f"OK {step}")
                     else:
-                        run.note(f"{action} {step}{detail}{maintenance.failure_detail(line)}")
+                        run.note(f"{action} {step}{detail}{maintenance.failure_detail(line)}", color="red")
                         if step not in failed:
                             failed.append(step)
     run.trace(f"Linux setup exited {process.returncode}")
@@ -241,7 +241,7 @@ def create(name, run):
         raise Failure(
             f"{name} exists. SSH setup failed ({reason}). Retry boxctl create {name}."
         ) from None
-    print(f"Installation and SSH checks passed for {name}.")
+    run.note(f"Installation and SSH checks passed for {name}.", color="green")
     print(f"In T3 Code, choose Settings > Environments > Add environment > SSH and enter {name}.")
     print(f"Next, run ssh {name} on the Mac, then boxctl doctor on the box.")
     print("Sign in to GitHub, Railway, Neon and at least one agent on the box.")
