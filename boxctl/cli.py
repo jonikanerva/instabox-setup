@@ -15,7 +15,7 @@ def parser():
     )
     root = cli.add_subparsers(dest="action", required=True)
     for action, description in (
-        ("create", "controller: create a web machine and set up SSH (may incur charges)"),
+        ("create", "controller: create or repair a web machine and set up SSH (may incur charges)"),
         ("update", "box: install missing tools, update the machine and check the result"),
         ("doctor", "box: diagnose local packages, tools, services and links"),
     ):
@@ -36,6 +36,7 @@ def update(run):
     if run.dry:
         run.note("Check local health")
     else:
+        run.note("Checking installation")
         issues = [row for row in doctor.inspect(profile) if row.status != "OK"]
         for row in issues:
             run.note(f"{row.status} {row.name} ({row.detail})")
@@ -46,32 +47,48 @@ def update(run):
     return int(bool(run.errors))
 
 
+def execute(args, argv, run):
+    if args.action == "doctor":
+        profile = core.profile("web")
+        if not args.json:
+            run.note("Checking installation")
+        rows = doctor.inspect(profile)
+        for row in rows:
+            run.trace(f"{row.status} {row.name} ({row.detail})")
+        return doctor.report(rows, profile, args.json)
+    if args.action == "update":
+        if not core.supported():
+            raise Failure("Local changes require Debian 13 amd64")
+        if os.getuid() == 0 and not args.dry_run:
+            raise Failure("Run boxctl as the development user, not as root")
+    else:
+        machines.validate(args.name)
+
+    with contextlib.nullcontext() if run.dry else maintenance.lock(core.STATE):
+        run.note("Checking for boxctl updates")
+        if run.dry:
+            run.note("Fast-forward a clean instabox-setup checkout from origin/main")
+        elif maintenance.update_checkout(run, core.ROOT, core.REPO):
+            # The new process starts its own log and rechecks main under the lock.
+            run.finish(True)
+            os.execv(sys.executable, [sys.executable, str(core.ROOT / "bin/boxctl"), *argv])
+        if args.action == "update":
+            return update(run)
+        machines.create(args.name, run)
+    return 0
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     args = parser().parse_args(argv)
+    run = maintenance.Run(getattr(args, "dry_run", False))
+    status = 2
     try:
-        if args.action == "doctor":
-            profile = core.profile("web")
-            return doctor.report(doctor.inspect(profile), profile, args.json)
-        if args.action == "update":
-            if not core.supported():
-                raise Failure("Local changes require Debian 13 amd64")
-            if os.getuid() == 0 and not args.dry_run:
-                raise Failure("Run boxctl as the development user, not as root")
-        else:
-            machines.validate(args.name)
-
-        run = maintenance.Run(args.dry_run)
-        with contextlib.nullcontext() if run.dry else maintenance.lock(core.STATE):
-            if run.dry:
-                run.note("Fast-forward a clean instabox-setup checkout from origin/main")
-            elif maintenance.update_checkout(run, core.ROOT, core.REPO):
-                # exec closes the lock. The updated CLI rechecks main before it acts.
-                os.execv(sys.executable, [sys.executable, str(core.ROOT / "bin/boxctl"), *argv])
-            if args.action == "update":
-                return update(run)
-            machines.create(args.name, run.dry)
+        run.start(args.action)
+        status = execute(args, argv, run)
     except (OSError, Failure) as exc:
+        run.trace(f"FAILED {exc}" if isinstance(exc, Failure) else type(exc).__name__)
         print(f"boxctl: {exc}", file=sys.stderr)
-        return 2
-    return 0
+    finally:
+        run.finish(status == 0)
+    return status
