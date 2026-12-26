@@ -45,14 +45,18 @@ class MachineTests(unittest.TestCase):
         stream = self.stream()
         cloud.side_effect = [
             None,
-            {"id": "m_fresh", "name": "box-2"},
+            {"id": "m_fresh", "name": "box-2", "spec": {"persistentDiskGiB": 20}},
+            {},
+            {"id": "m_fresh", "spec": {"persistentDiskGiB": 30}},
             {"id": "m_fresh"},
         ]
         self.assertEqual(cli.main(["create", "box-2"]), 0)
         self.update.assert_called_once()
         self.preflight.assert_called_once_with("box-2")
-        lookup, create, config = cloud.call_args_list
+        lookup, create, resize, confirm, config = cloud.call_args_list
         self.assertEqual(lookup.args, ("get", "box-2"))
+        self.assertEqual(resize.args, ("resize", "m_fresh", "--disk", "30"))
+        self.assertEqual(confirm.args, ("get", "m_fresh"))
         self.assertEqual(config.args, ("ssh-config", "m_fresh"))
         self.configure.assert_called_once_with("box-2", "m_fresh", {"id": "m_fresh"})
         self.assertEqual(
@@ -90,7 +94,7 @@ class MachineTests(unittest.TestCase):
     def test_failed_setup_never_continues_or_deletes(self, cloud):
         for output, code in (("", 0), ("Box setup complete", 1), ("partial", 124)):
             cloud.reset_mock()
-            cloud.side_effect = [None, {"id": "m_x", "name": "box-2"}]
+            cloud.side_effect = [None, self.machine()]
             self.stream(output, code)
             self.assertEqual(cli.main(["create", "box-2"]), 2)
             self.assertEqual([c.args[0] for c in cloud.call_args_list], ["get", "create"])
@@ -110,6 +114,7 @@ class MachineTests(unittest.TestCase):
             "id": "m_existing",
             "name": "box-2",
             "state": "running",
+            "spec": {"persistentDiskGiB": 30},
             "template": {"id": "universal"},
             "metadata": {"boxctl": "web-v1", "setupStatus": status},
         }
@@ -128,14 +133,63 @@ class MachineTests(unittest.TestCase):
         ):
             cloud.reset_mock()
             stream = self.stream()
-            cloud.side_effect = [data, {"id": "m_existing"}]
+            deferred = mode == "existing" or data["state"] == "paused"
+            cloud.side_effect = [data] + ([self.machine()] if deferred else []) + [{"id": "m_existing"}]
             self.assertEqual(cli.main(["create", "box-2"]), 0, self.err.getvalue())
-            get, config = cloud.call_args_list
+            get, *checks, config = cloud.call_args_list
+            self.assertEqual([c.args for c in checks], [("get", "m_existing")] if deferred else [])
             self.assertEqual(get.args, ("get", "box-2"))
             self.assertEqual(stream.call_args.args[0][:3], ["instabox", "exec", "m_existing"])
             self.assertEqual(stream.call_args.args[0][-2:], ["abc123", mode])
             self.assertEqual(config.args, ("ssh-config", "m_existing"))
         self.assertEqual(list(self.home.glob("*.log")), [])
+
+    @patch("boxctl.machines.cloud")
+    def test_repairs_grow_only_smaller_disks(self, cloud):
+        self.stream()
+        for size in (20, 30, 80):
+            with self.subTest(size=size):
+                cloud.reset_mock()
+                data = self.machine() | {"spec": {"persistentDiskGiB": size}}
+                cloud.side_effect = [data] + ([{}, self.machine()] if size < 30 else []) + [{}]
+                self.assertEqual(cli.main(["create", "box-2"]), 0, self.err.getvalue())
+                resize = [c.args for c in cloud.call_args_list if c.args[0] == "resize"]
+                expected = [("resize", "m_existing", "--disk", "30")] if size < 30 else []
+                self.assertEqual(resize, expected)
+
+    @patch("boxctl.machines.cloud")
+    def test_paused_box_must_wake_successfully_before_growing(self, cloud):
+        small = self.machine() | {"spec": {"persistentDiskGiB": 20}}
+        paused = small | {"state": "paused"}
+        self.stream("FAILED Swap (private)", 1)
+        cloud.return_value = paused
+        self.assertEqual(cli.main(["create", "box-2"]), 2)
+        cloud.assert_called_once_with("get", "box-2")
+        cloud.reset_mock()
+        self.stream("WARN disk /data (private)\nBox setup complete\n")
+        cloud.side_effect = [paused, small, {}, self.machine(), {}]
+        self.assertEqual(cli.main(["create", "box-2"]), 0)
+        self.assertEqual(
+            [c.args[0] for c in cloud.call_args_list], ["get", "get", "resize", "get", "ssh-config"]
+        )
+        self.assertIn("Low space on /data", self.out.getvalue())
+        self.assertNotIn("private", self.out.getvalue() + self.err.getvalue())
+
+    @patch("boxctl.machines.cloud")
+    def test_unverified_or_failed_resize_does_not_restart_or_claim_success(self, cloud):
+        small = self.machine() | {"spec": {"persistentDiskGiB": 20}}
+        for responses in (
+            [self.machine() | {"spec": {}}],
+            [self.machine() | {"spec": {"persistentDiskGiB": True}}],
+            [small, core.Failure("quota")],
+            [small, {}, small],
+            [small, {}, self.machine() | {"id": "m_other"}],
+        ):
+            cloud.reset_mock()
+            cloud.side_effect = responses
+            self.assertEqual(cli.main(["create", "box-2"]), 2)
+            self.assertTrue(all(c.args[0] in ("get", "resize") for c in cloud.call_args_list))
+        self.configure.assert_not_called()
 
     @patch("boxctl.machines.cloud")
     def test_no_changes_to_other_or_unready_machines(self, cloud):
@@ -237,6 +291,7 @@ class MachineTests(unittest.TestCase):
     @patch("boxctl.machines.subprocess.run")
     def test_dry_run_has_no_side_effects(self, run):
         self.assertEqual(cli.main(["create", "box-2", "--dry-run"]), 0)
+        self.assertIn("instabox resize box-2 --disk 30", self.out.getvalue())
         self.preflight.assert_not_called()
         self.configure.assert_not_called()
         self.update.assert_not_called()
@@ -258,7 +313,7 @@ class MachineTests(unittest.TestCase):
     @patch("boxctl.machines.cloud")
     def test_failed_ssh_never_claims_success_or_deletes_the_box(self, cloud):
         self.stream()
-        cloud.side_effect = [None, {"id": "m_new", "name": "box-2"}, {}]
+        cloud.side_effect = [None, self.machine(), {}]
         self.configure.side_effect = core.Failure("login PATH")
         with redirect_stderr(io.StringIO()) as err:
             self.assertEqual(cli.main(["create", "box-2"]), 2)

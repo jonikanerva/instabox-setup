@@ -10,6 +10,7 @@ from . import core, maintenance, ssh
 from .core import Failure
 
 MARKER = "web-v1"
+DISK_GIB = 30
 
 
 def validate(name):
@@ -89,6 +90,10 @@ def setup(run, name, machine, revision, mode):
         "sudo apt-get update",
         "sudo apt-get install",
         "sudo apt-get upgrade",
+        "mkswap",
+        "sudo chown",
+        "sudo swapoff",
+        "sudo swapon",
     }
     command = [
         "instabox",
@@ -132,6 +137,8 @@ def setup(run, name, machine, revision, mode):
                 packages = [p for p in body.split(", ") if p in profile.packages]
                 if packages:
                     run.note("Installing " + ", ".join(packages))
+            elif action == "WARN" and body.partition(" (")[0] in ("disk /", "disk /data"):
+                run.note(f"Low space on {body.split()[1]}. Run boxctl doctor on the box.", color="yellow")
             elif action in ("OK", "FAILED", "BROKEN", "MISSING", "OUTDATED", "UNKNOWN"):
                 step = body.partition(" (")[0]
                 if step in steps:
@@ -188,6 +195,28 @@ def retry_mode(name, data):
     raise Failure(f"{name} is not identified as a boxctl installation. Left unchanged.")
 
 
+def ensure_disk(run, name, machine, data):
+    """The API allocates the template disk first. Never request a shrink or restart."""
+    def size(info):
+        spec = info.get("spec") if info else None
+        value = spec.get("persistentDiskGiB") if isinstance(spec, dict) else None
+        if type(value) is not int or value <= 0 or machine_id(info) != machine:
+            raise Failure("Cannot verify the persistent disk size")
+        return value
+
+    try:
+        if size(data) >= DISK_GIB:
+            return
+        run.note(f"Growing /data to {DISK_GIB} GiB")
+        cloud("resize", machine, "--disk", str(DISK_GIB))
+        if size(cloud("get", machine)) < DISK_GIB:
+            raise Failure("Disk growth was not confirmed")
+    except Failure as exc:
+        raise Failure(
+            f"{name} exists. {exc}. Check instabox get {name} and retry boxctl create {name}."
+        ) from None
+
+
 def create(name, run):
     if not run.dry:
         run.note("Checking SSH configuration")
@@ -222,6 +251,8 @@ def create(name, run):
             dry=run.dry,
         )
         if run.dry:
+            run.note(f"Grow a smaller /data disk to {DISK_GIB} GiB without restarting (may incur charges)")
+            cloud("resize", name, "--disk", str(DISK_GIB), dry=True)
             run.note("Run bootstrap.sh on the selected machine with instabox exec --stream")
             run.note(f"Configure SSH alias {name} with on-demand certificate renewal")
             run.note("Verify the SSH destination and the remote login PATH for T3 Code")
@@ -231,7 +262,13 @@ def create(name, run):
     else:
         run.note(f"Found {name}. Checking the existing machine")
     machine = machine_id(data)
+    # Exec wakes paused boxes. Legacy installations must pass the checkout guard first.
+    deferred = mode == "existing" or data.get("state") in ("paused", "suspended")
+    if not deferred:
+        ensure_disk(run, name, machine, data)
     setup(run, name, machine, revision, mode)
+    if deferred:
+        ensure_disk(run, name, machine, cloud("get", machine))
     try:
         run.note(f"Configuring and verifying SSH for {name}")
         entry = cloud("ssh-config", machine)

@@ -8,10 +8,11 @@ over SSH and manages the remote runtime. Every machine gets its own T3 home.
 | --- | --- | --- |
 | Mac | `boxctl create box-2` | Create or repair the box and verify its SSH alias |
 | Linux box | `boxctl update` | Install missing tools, update the system and check local health |
+| Linux box | `boxctl clean` | Review and remove generated build files across projects |
 | Linux box | `boxctl doctor` | Check installation and sign-ins, then show how to finish setup |
 | Linux box | `boxctl login <name>` | Sign in to one service or agent and verify the session |
 
-Use `--dry-run` with `create` or `update` for a preview without changing
+Use `--dry-run` with `create`, `update` or `clean` for a preview without changing
 files or contacting InstaBox. On the box, `update` shows progress and
 `doctor` lists the steps left to take. Use `boxctl doctor --json` for all
 checks, versions and paths. Set `NO_COLOR=1` to turn off terminal colors.
@@ -42,9 +43,9 @@ Local edits, unexpected origins and divergent histories stop the operation.
 ## Create a box and open it in T3 Code
 
 Use a paid InstaBox plan that supports the `universal` template, 2 vCPUs,
-4 GiB of memory and a 10-minute idle timeout. Creation can incur charges.
-The box uses the standard persistent disk. Boxctl does not fall back to
-a different size or template.
+4 GiB of memory, a 30 GiB data disk and a 10-minute idle timeout.
+Creation and disk growth can incur [charges](https://instabox.sh/docs/account/pricing#disk).
+Check the workspace's allocated space with `instabox usage` on the Mac.
 
 ```sh
 boxctl create box-2 --dry-run
@@ -54,6 +55,15 @@ boxctl create box-2
 The terminal shows the current step as setup runs. Boxctl streams the
 bootstrap script through `instabox exec` on the selected machine. Keep the
 terminal open until the SSH check finishes.
+
+InstaBox allocates the template disk first. The controller grows a smaller
+`/data` disk to **30 GiB** by machine ID and verifies the result. Run
+`boxctl create box-2` again on the Mac to apply this minimum to a managed
+box. Larger disks stay unchanged. For paused or legacy boxes, setup runs
+before the resize so the machine is awake and its checkout has been checked.
+Boxctl never requests a restart or shrink. If online growth fails, check
+the machine and quota before retrying. `boxctl update` on Linux cannot
+change the cloud allocation.
 
 Once the SSH check passes, open **Settings → Environments → Add environment
 → SSH** in T3 Code for Mac and enter `box-2`. T3 downloads its runtime to
@@ -217,6 +227,49 @@ boxctl doctor --json
   can finish after an error. Fix the reported problem and rerun
   `update`. The per-user lock is in `~/.local/state/boxctl`.
   Schedule updates yourself. There is no automatic rollback.
+
+### Storage defaults
+
+- On a stock box, setup and update replace the active 4 GiB InstaBox
+  swap file with **1 GiB** at the same path. The existing boot entry stays
+  in place. The original file stays available for recovery until the
+  replacement is active. If activation fails, boxctl restores and reactivates
+  the original. Allow 1.5 GiB free for staging. If memory is busy, stop
+  builds and retry. Disabled, unrecognized and custom-sized swap are left
+  alone. See [InstaBox swap](https://instabox.sh/docs/account/limits#out-of-memory-and-swap)
+  to choose another size manually.
+- New user configurations disable incremental compilation in
+  `~/.cargo/config.toml` and use one pnpm store at
+  `~/.local/share/pnpm/store` via `~/.config/pnpm/config.yaml`. Existing
+  configuration files and links take precedence, including `~/.cargo/config`.
+  Projects still choose their tool versions. Set `CARGO_INCREMENTAL=1`
+  for a build that needs incremental compilation.
+- `boxctl doctor` warns below 8 GiB free on `/data` or 2 GiB on `/`.
+  A `WARN` is advisory in text and JSON. Below 1 GiB free on either disk
+  the check fails. The controller and `update` never clean projects automatically.
+
+### Clean build outputs
+
+Stop builds and development servers before cleanup. Preview the paths and
+estimated sizes, then confirm removal in the terminal.
+
+```sh
+boxctl clean --dry-run
+boxctl clean
+```
+
+For unattended cleanup use `boxctl clean --yes`. This scans Git projects
+under your home and `/data/workspace`, including nested packages. Only
+Git-ignored directories without tracked files qualify. Cargo projects need
+a cache tag in `target` and only `target/debug` and `target/release` are
+removed. Web projects can clear `.next/cache`, `.turbo/cache`,
+`.parcel-cache`, and the `.cache`, `.vite` and `.vitest-cache` directories
+inside `node_modules`. The command skips linked output directories, hidden
+project trees and nested checkouts inside outputs. It preserves installed
+dependencies, shared stores and toolchains. Removal is permanent. Rebuild
+or run the project's tests to regenerate outputs.
+
+### Health and sign-ins
 
 `doctor` checks local packages, CLI versions, disk space, Docker, competing T3
 services, Git checkouts and links. It uses the last fetched Git refs.

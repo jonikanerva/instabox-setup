@@ -26,7 +26,7 @@ def style(text, color, *, stream=None):
 
 
 def summary(installation, sign_ins, ready, profile):
-    problems = {row.name: row for row in installation if row.status != "OK"}
+    problems = {row.name: row for row in installation if row.required and row.status != "OK"}
     signed_in, unknown, services, choices = [], [], [], []
     if sign_ins:
         # The final check combines the individual agent results into one requirement.
@@ -50,6 +50,9 @@ def summary(installation, sign_ins, ready, profile):
     print(f"{state}  {style('|', 'dim')}  {installation_status}")
     if signed_in:
         print(style("Signed in", "green") + "  " + ", ".join(signed_in))
+    for row in installation:
+        if row.status == "WARN":
+            print(f"{style('WARN', 'yellow')}  {row.name}  {row.detail}")
     if ready:
         return
     steps = 0

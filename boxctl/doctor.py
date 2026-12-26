@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from . import core, terminal
+from . import core, storage, terminal
 
 
 @dataclass
@@ -134,13 +134,27 @@ def checkouts():
         yield Check("boxctl PATH", "BROKEN", "another boxctl takes precedence")
 
 
+def disk_check(path):
+    free = shutil.disk_usage(path).free / storage.GIB
+    data = path != Path("/")
+    status = "OK"
+    detail = f"{free:.1f} GiB free"
+    if free < (8 if data else 2):
+        status = "BROKEN" if free < 1 else "WARN"
+        detail += ". Run boxctl clean --dry-run" if data else ". Check system disk usage"
+    return Check(f"disk {path}", status, detail, required=status != "WARN")
+
+
 def inspect(profile):
     if not core.supported():
         return [Check("platform", "BROKEN", " ".join(core.host()) + " (requires Debian 13 amd64)")]
     rows = [Check("platform", "OK", " ".join(core.host()))]
     for path in dict.fromkeys([Path("/"), Path("/data") if Path("/data").is_dir() else core.HOME]):
-        free = shutil.disk_usage(path).free / 2**30
-        rows.append(Check(f"disk {path}", "OK" if free >= 1 else "BROKEN", f"{free:.1f} GiB free"))
+        rows.append(disk_check(path))
+    if storage.stock_swap():
+        rows.append(Check("Swap", "OUTDATED", "4 GiB stock swap. Run boxctl update"))
+    if any(storage.missing_defaults()):
+        rows.append(Check("Build defaults", "MISSING", "run boxctl update"))
     rows.extend(packages(profile))
     with ThreadPoolExecutor(max_workers=4) as pool:
         rows.extend(pool.map(tool_check, profile.tools))

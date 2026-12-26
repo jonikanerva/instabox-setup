@@ -11,10 +11,12 @@ import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import core, doctor, terminal
+from . import core, doctor, storage, terminal
 from .core import Failure
 
 STAGES = {
+    "Swap": "Checking swap for the 1 GiB default",
+    "Build defaults": "Setting Cargo and pnpm defaults",
     "Debian packages": "Updating Debian packages",
     "Link boxctl": "Linking boxctl",
     "Agent roles and skills": "Setting up agent roles and skills",
@@ -125,8 +127,10 @@ class Run:
             return
         command = Path(args[0]).name
         if command == "sudo":
-            action = "install" if "install" in args else args[-1]
-            command = f"sudo {Path(args[2]).name} {action}"
+            name = Path(args[2]).name
+            command = f"sudo {name}"
+            if name in ("apt-get", "instabox"):
+                command += " install" if "install" in args else f" {args[-1]}"
         if self.remote:
             print(f"Run {command}", flush=True)
         self.trace(f"Run {command}")
@@ -374,10 +378,14 @@ def apply(run, profile):
     issues = None
     if os.environ.get("BOXCTL_PROVISION") in ("retry", "existing"):
         run.note("Check the existing installation before repairing it")
-        issues = {row.name for row in doctor.inspect(profile) if row.status != "OK"}
+        issues = {row.name for row in doctor.inspect(profile) if row.required and row.status != "OK"}
         if not issues:
             run.note("Existing installation passed all checks")
             return
+    if issues is None or "Swap" in issues:
+        run.step("Swap", storage.configure_swap)
+    if issues is None or "Build defaults" in issues:
+        run.step("Build defaults", storage.configure_builds)
     if issues is None or issues.intersection(profile.packages) or "dpkg" in issues:
         run.step("Debian packages", apt, profile)
     if issues is None or issues.intersection({"boxctl PATH", "link .local/bin/boxctl"}):

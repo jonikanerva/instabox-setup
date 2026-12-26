@@ -5,7 +5,7 @@ import contextlib
 import os
 import sys
 
-from . import auth, core, doctor, machines, maintenance, terminal
+from . import auth, clean, core, doctor, machines, maintenance, terminal
 from .core import Failure
 
 
@@ -17,6 +17,7 @@ def parser():
     for action, description in (
         ("create", "controller: create or repair a web machine and set up SSH (may incur charges)"),
         ("update", "box: install missing tools, update the machine and check the result"),
+        ("clean", "box: review and remove ignored Rust builds and web caches across projects"),
         ("doctor", "box: check installation and sign-ins for services and agents"),
         ("login", "box: sign in to one service or agent in this terminal"),
     ):
@@ -25,6 +26,10 @@ def parser():
             sub.add_argument("name", help="InstaBox machine name")
         if action == "login":
             sub.add_argument("provider", choices=auth.LOGIN_NAMES.values())
+        elif action == "clean":
+            group = sub.add_mutually_exclusive_group()
+            group.add_argument("--dry-run", action="store_true", help="list outputs without changing files")
+            group.add_argument("--yes", action="store_true", help="remove outputs without prompting")
         elif action == "doctor":
             sub.add_argument("--json", action="store_true", help="print a machine-readable report")
         else:
@@ -42,8 +47,8 @@ def update(run):
         run.note("Checking installation")
         issues = [row for row in doctor.inspect(profile) if row.status != "OK"]
         for row in issues:
-            run.note(f"{row.status} {row.name} ({row.detail})", color="red")
-        if issues or run.errors:
+            run.note(f"{row.status} {row.name} ({row.detail})", color="red" if row.required else "yellow")
+        if any(row.required for row in issues) or run.errors:
             run.note("Fix the reported problems and rerun boxctl update", color="yellow")
             return 1
         run.note("Update complete. Run boxctl doctor to check sign-ins.", color="green")
@@ -60,7 +65,7 @@ def execute(args, argv, run):
         for row in rows + sign_ins:
             run.trace(f"{row.status} {row.name} ({row.detail})")
         return doctor.report(rows, sign_ins, profile, args.json)
-    if args.action in ("update", "login"):
+    if args.action in ("update", "login", "clean"):
         if not core.supported():
             raise Failure("Local changes require Debian 13 amd64")
         if os.getuid() == 0 and not run.dry:
@@ -72,6 +77,9 @@ def execute(args, argv, run):
         machines.validate(args.name)
 
     with contextlib.nullcontext() if run.dry else maintenance.lock(core.STATE):
+        if args.action == "clean":
+            clean.clean(run, args.yes)
+            return 0
         run.note("Checking for boxctl updates")
         if run.dry:
             run.note("Fast-forward a clean instabox-setup checkout from origin/main")
