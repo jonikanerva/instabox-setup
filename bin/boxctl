@@ -1,0 +1,14 @@
+#!/usr/bin/env python3
+"""Run from a checkout or its symlink, without installing a Python package."""
+
+import sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+if sys.version_info < (3, 11):
+    sys.exit("boxctl requires Python 3.11 or newer")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from boxctl.cli import main  # noqa: E402 - load from the checkout selected above
+
+raise SystemExit(main())

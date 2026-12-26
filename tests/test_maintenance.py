@@ -1,0 +1,204 @@
+import io
+import os
+import subprocess
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from boxctl import cli, core, doctor, maintenance
+
+
+class Isolated(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name)
+        for name, value in (
+            ("HOME", self.home),
+            ("AGENTS", self.home / "agent-setup"),
+            ("LOCAL_BIN", self.home / ".local/bin"),
+        ):
+            self.enterContext(patch.object(core, name, value))
+        self.enterContext(patch.object(core, "STATE", self.home))
+        self.enterContext(
+            patch.dict(
+                os.environ,
+                {"HOME": temp.name, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull},
+            )
+        )
+        self.enterContext(redirect_stdout(io.StringIO()))
+        self.run_steps = maintenance.Run(False)
+
+
+class MaintenanceTests(Isolated):
+    def test_exclusive_lock(self):
+        with maintenance.lock(self.home):
+            with self.assertRaises(core.Failure), maintenance.lock(self.home):
+                self.fail("second lock acquired")
+        with maintenance.lock(self.home):
+            pass
+
+    def test_link_idempotent_never_replaces_files(self):
+        dest = core.LOCAL_BIN / "boxctl"
+        maintenance.link_boxctl(self.run_steps)
+        first = dest.lstat().st_ino
+        maintenance.link_boxctl(self.run_steps)
+        self.assertEqual(dest.lstat().st_ino, first)
+        dest.unlink()
+        dest.write_text("keep")
+        with self.assertRaises(core.Failure):
+            maintenance.link_boxctl(self.run_steps)
+        self.assertEqual(dest.read_text(), "keep")
+
+    @patch("boxctl.maintenance.update_checkout", return_value=False)
+    def test_foreign_agent_link_is_preserved(self, _):
+        (core.AGENTS / "global/skills/project").mkdir(parents=True)
+        dest = self.home / ".agents/skills/project"
+        dest.parent.mkdir(parents=True)
+        dest.symlink_to(self.home / "missing")
+        with self.assertRaises(core.Failure):
+            maintenance.link_agents(self.run_steps)
+        self.assertEqual(dest.readlink(), self.home / "missing")
+
+    def test_log_excludes_process_output(self):
+        with patch("boxctl.maintenance.subprocess.run") as invoke:
+            invoke.return_value = subprocess.CompletedProcess([], 1, "do not record", "private")
+            self.run_steps.step("test", lambda r: r.command("test"))
+        log = (self.home / "maintenance.log").read_text()
+        self.assertIn("FAILED", log)
+        self.assertNotIn("private", log)
+        self.assertNotIn("do not record", log)
+
+    @patch("boxctl.core.package_versions", return_value={"git": "1"})
+    @patch("boxctl.maintenance.apt_candidates", return_value={})
+    def test_apt_always_refreshes_and_upgrades_and_fills_gaps(self, *_):
+        run = Mock(dry=False)
+        profile = core.Profile("test", {"git": "", "curl": ""}, {})
+        maintenance.apt(run, profile)
+        refresh, install, upgrade = run.command.call_args_list
+        self.assertEqual(refresh.args[-1], "update")
+        self.assertEqual(install.args[-2:], ("install", "curl"))
+        self.assertEqual(upgrade.args[-3:], ("--no-remove", "-y", "upgrade"))
+        run.command.reset_mock()
+        maintenance.apt(run, core.Profile("test", {"git": ""}, {}))
+        self.assertEqual([c.args[-1] for c in run.command.call_args_list], ["update", "upgrade"])
+
+    @patch("boxctl.core.package_versions", return_value={})
+    @patch("boxctl.maintenance.apt_candidates", return_value={"docker-ce": "1"})
+    @patch("boxctl.core.output", return_value="running-container")
+    def test_docker_upgrade_defers_when_busy(self, *_):
+        run = Mock(dry=False)
+        with self.assertRaisesRegex(core.Failure, "downtime"):
+            maintenance.apt(run, core.Profile("test", {}, {}))
+        self.assertNotIn("upgrade", [call.args[-1] for call in run.command.call_args_list])
+
+    @patch("boxctl.core.binary", return_value="/usr/local/bin/grok")
+    @patch("boxctl.doctor.version_of", return_value="1.0.116")
+    def test_legacy_grok_uses_unified_channel(self, *_):
+        run = Mock()
+        maintenance.tool(run, "grok", "vendor")
+        run.command.assert_called_once_with("/usr/local/bin/grok", "update", "--channel", "unified")
+
+    def test_npm_wrapper_uses_system_node(self):
+        run = Mock(dry=False)
+        maintenance.npm_install(run, "neon", "neon", None)
+        self.assertIn("--prefix", run.command.call_args.args)
+        self.assertIn("neon@latest", run.command.call_args.args)
+        target = core.LOCAL_BIN / "neon"
+        self.assertIn("/usr/local/bin:", target.read_text())
+        self.assertTrue(os.access(target, os.X_OK))
+        with self.assertRaises(core.Failure):
+            maintenance.npm_install(run, "neon", "neon", None)
+
+    @patch("boxctl.core.supported", return_value=True)
+    @patch("boxctl.core.package_versions", return_value={})
+    @patch("boxctl.core.binary", return_value=None)
+    @patch("boxctl.maintenance.subprocess.run", side_effect=AssertionError("unexpected command"))
+    def test_dry_update_cannot_write(self, *_):
+        self.assertEqual(cli.main(["update", "--dry-run"]), 1)  # absent image prerequisites
+        self.assertEqual(list(self.home.iterdir()), [])
+
+    @patch("boxctl.core.supported", return_value=True)
+    @patch("boxctl.cli.os.getuid", return_value=1000)
+    @patch("boxctl.maintenance.update_checkout", return_value=True)
+    @patch("boxctl.cli.os.execv", side_effect=SystemExit(0))
+    @patch("boxctl.machines.cloud", side_effect=AssertionError("cloud call before restart"))
+    def test_updated_code_restarts_with_original_action(self, _cloud, restart, *_):
+        for args in (["update"], ["create", "box-2"]):
+            with self.assertRaises(SystemExit):
+                cli.main(args)
+            self.assertEqual(restart.call_args.args[1][2:], args)
+
+    @patch("boxctl.core.supported", return_value=True)
+    @patch("boxctl.cli.os.getuid", return_value=1000)
+    @patch("boxctl.maintenance.update_checkout", return_value=False)
+    @patch("boxctl.maintenance.apply")
+    @patch("boxctl.doctor.inspect")
+    def test_update_runs_health_checks_and_reports_failures(self, inspect, apply, checkout, *_):
+        inspect.return_value = [doctor.Check("T3 service", "OK", "optional")]
+        self.assertEqual(cli.main(["update"]), 0)
+        self.assertEqual(checkout.call_args.args[1:], (core.ROOT, core.REPO))
+        self.assertEqual(apply.call_args.args[1], core.profile("web"))
+        inspect.return_value = [doctor.Check("Docker", "BROKEN", "unavailable")]
+        self.assertEqual(cli.main(["update"]), 1)
+        self.assertIn("BROKEN Docker", (self.home / "maintenance.log").read_text())
+
+
+class RepositoryTests(Isolated):
+    def setUp(self):
+        super().setUp()
+        self.remote = self.home / "origin"
+        self.repo = self.home / "checkout"
+        self.git(self.home, "init", "-b", "main", self.remote)
+        self.write_commit(self.remote, "original")
+        self.git(self.home, "clone", self.remote, self.repo)
+
+    @staticmethod
+    def git(path, *args):
+        return subprocess.run(
+            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", *args],
+            cwd=path,
+            capture_output=True,
+            check=True,
+            text=True,
+        ).stdout.strip()
+
+    def write_commit(self, path, text):
+        (path / "file").write_text(text)
+        self.git(path, "add", "file")
+        self.git(path, "commit", "-m", text)
+
+    def test_origin_branch_and_dirty_checks(self):
+        def issue():
+            return core.repository_issue(self.repo, core.REPO)
+
+        self.assertEqual(issue(), "unexpected origin")
+        self.git(
+            self.repo,
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/jonikanerva/instabox-setup.git",
+        )
+        self.assertIsNone(issue())
+        (self.repo / "mine").write_text("work")
+        self.assertIn("local changes", issue())
+        with self.assertRaises(core.Failure):
+            maintenance.update_checkout(self.run_steps, self.repo, core.REPO)
+        self.assertEqual((self.repo / "mine").read_text(), "work")
+        self.git(self.repo, "switch", "-c", "feat/wip")
+        self.assertIn("not on main", issue())
+
+    @patch("boxctl.core.repository_issue", return_value=None)
+    def test_fast_forward_and_divergence(self, _):
+        self.write_commit(self.remote, "second")
+        self.assertTrue(maintenance.update_checkout(self.run_steps, self.repo, core.REPO))
+        self.assertEqual((self.repo / "file").read_text(), "second")
+        self.assertFalse(maintenance.update_checkout(self.run_steps, self.repo, core.REPO))
+        self.write_commit(self.repo, "local")
+        self.write_commit(self.remote, "different")
+        with self.assertRaises(core.Failure):
+            maintenance.update_checkout(self.run_steps, self.repo, core.REPO)
+        self.assertEqual((self.repo / "file").read_text(), "local")
