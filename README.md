@@ -8,7 +8,7 @@ over SSH and manages the remote runtime. Every machine gets its own T3 home.
 | --- | --- | --- |
 | Mac | `boxctl create box-2` | Create or repair the box and verify its SSH alias |
 | Linux box | `boxctl update` | Install missing tools, update the system and check local health |
-| Linux box | `boxctl doctor` | Diagnose local problems without installing or upgrading anything |
+| Linux box | `boxctl doctor` | Check installation and sign-ins, then show how to finish setup |
 
 Use `--dry-run` with `create` or `update` for a preview without changing
 files or contacting InstaBox. Use `boxctl doctor --json` for agents.
@@ -58,6 +58,52 @@ works in a terminal with `ssh box-2`. No T3 Connect subscription, public
 T3 port or Tailscale setup is required. Leave the separate InstaBox T3
 integration off to avoid a second environment on the same machine.
 
+### Finish setup on the box
+
+SSH verifies access to the machine. Each box still needs its own CLI
+sign-ins. From the Mac, run `ssh box-2` or open a terminal in that T3
+environment. Run `boxctl doctor` there as the development user.
+
+Sign in to **all three services** and **at least one agent**. Run only
+the commands you need, one at a time **on the box**. Open the links on
+your Mac and follow each prompt. Keep login URLs, codes and tokens out
+of chat and logs.
+
+| Service | Run on the box |
+| --- | --- |
+| [GitHub](https://cli.github.com/manual/gh_auth_login) | `gh auth login --hostname github.com --git-protocol https --web` |
+| [Railway](https://docs.railway.com/cli/login) | `railway login --browserless` |
+| [Neon](https://neon.com/docs/cli/login) | `neon login` with [SSH forwarding](#neon-over-ssh) |
+
+| Agent | Run on the box |
+| --- | --- |
+| [Codex](https://learn.chatgpt.com/docs/auth?surface=cli) | `codex login --device-auth` |
+| [Claude Code](https://code.claude.com/docs/en/cli-reference) | `claude auth login` |
+| Grok Build | `grok login --device-auth` |
+| [Antigravity](https://antigravity.google/docs/install/?tab=cli) | `agy login --no-browser` |
+
+Run `boxctl doctor` again. **Ready** means the installation and required
+sign-ins passed. Other agents can stay signed out. If a check says
+`UNKNOWN`, follow its hint and retry. Recreating the box is unnecessary.
+The InstaBox account stays on the Mac.
+
+#### Neon over SSH
+
+Neon sends the browser back to a temporary port on the machine running
+the CLI. Connect that port to your Mac before opening the sign-in link.
+
+1. Run `neon login` on the box and keep it running. In the printed URL,
+   find the port after `127.0.0.1%3A` or `127.0.0.1:` in `redirect_uri`.
+2. In a **second Mac terminal**, replace both instances of `45678` with
+   that port and replace `box-2` with your SSH alias. Keep this command running.
+
+   ```sh
+   ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:45678:127.0.0.1:45678 box-2
+   ```
+
+3. Open the original Neon link on the Mac. When the box confirms sign-in,
+   press Ctrl+C in the second Mac terminal to close the tunnel.
+
 ### What creation changes
 
 - **On the box** — [bootstrap.sh](bootstrap.sh) checks for inherited T3
@@ -104,7 +150,7 @@ On a retry, boxctl fast-forwards the clean checkout, checks local health,
 repairs missing or broken components, then verifies SSH again. It preserves
 sign-ins and T3 state after initial setup. On boxes from the first release, the original InstaBox
 `setupStatus` describes the first script and can still say `failed` after a
-successful repair. Check for `box-2 is ready` and run `boxctl doctor` on the
+successful repair. Check for `Installation and SSH checks passed` and run `boxctl doctor` on the
 box. Use `boxctl update` for a full upgrade.
 
 InstaBox limits each setup attempt to ten minutes. A failed attempt can
@@ -157,15 +203,23 @@ boxctl doctor --json
   headless browser installations. Boxctl leaves existing T3 services,
   desktop environments and browsers alone. InstaBox owns the kernel and
   system Node/npm.
-- `update` runs the same checks as `doctor` after maintenance. Independent
-  steps can finish after an error. Fix the reported problem and rerun
+- `update` checks the installation after maintenance. It does not require
+  sign-ins, so it also works during provisioning. Independent steps
+  can finish after an error. Fix the reported problem and rerun
   `update`. The per-user lock is in `~/.local/state/boxctl`.
   Schedule updates yourself. There is no automatic rollback.
 
 `doctor` checks local packages, CLI versions, disk space, Docker, competing T3
 services, Git checkouts and links. It uses the last fetched Git refs.
-It does not query release feeds, refresh APT, test remote access or check
-account sign-ins. Exit 0 means success, 1 means a check or
+It also runs bounded, non-interactive CLI status checks. These can contact
+providers. Boxctl never starts a login, submits an agent prompt or prints
+raw provider responses. A CLI can report a local session without checking
+its expiry online. Project permissions, quotas and access to individual
+models are outside the check.
+
+In `doctor --json`, use the top-level `ok` for readiness. Individual agent
+sign-ins have `required: false`. The required `Agent sign-in` check passes
+when at least one succeeds. Exit 0 means success, 1 means a required check or
 maintenance step needs attention, and 2 indicates a usage or operational error.
 
 ## Development

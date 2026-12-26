@@ -241,6 +241,7 @@ def create(name, run):
         raise Failure(
             f"{name} exists. SSH setup failed ({reason}). Retry boxctl create {name}."
         ) from None
-    print(
-        f"{name} is ready. In T3 Code, choose Settings > Environments > Add environment > SSH and enter {name}."
-    )
+    print(f"Installation and SSH checks passed for {name}.")
+    print(f"In T3 Code, choose Settings > Environments > Add environment > SSH and enter {name}.")
+    print(f"Next, run ssh {name} on the Mac, then boxctl doctor on the box.")
+    print("Sign in to GitHub, Railway, Neon and at least one agent on the box.")
