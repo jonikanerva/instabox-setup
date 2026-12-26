@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from . import core, t3
+from . import core
 
 
 @dataclass
@@ -97,7 +97,12 @@ def services(profile):
                 "available" if match else "check Docker and user access",
                 match[1] if match else None,
             )
-    yield Check("T3 service", *t3.health())
+    # Desktop SSH requires no guest service. Only flag an actual conflict on older machines.
+    if core.output("systemctl", "is-active", "t3-instabox.service") == "active":
+        if core.output("systemctl", "--user", "is-active", "t3code.service") == "active":
+            yield Check("T3 service", "BROKEN", "two active T3 services, review manually")
+        else:
+            yield Check("T3 service", "OK", "separate InstaBox integration active")
 
 
 def checkouts():

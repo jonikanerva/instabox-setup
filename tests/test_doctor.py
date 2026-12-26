@@ -15,11 +15,13 @@ class DoctorTests(unittest.TestCase):
         web = core.profile("web")
         self.assertLess(base.packages.items(), web.packages.items())
         self.assertLess(base.tools.items(), web.tools.items())
-        self.assertTrue({"agy", "grok", "claude", "codex", "t3"} <= base.tools.keys())
+        self.assertTrue({"agy", "grok", "claude", "codex"} <= base.tools.keys())
         self.assertEqual(set(web.tools) - set(base.tools), {"railway", "neon"})
         self.assertIn("libatk-bridge2.0-0t64", web.packages)
         self.assertTrue(all(isinstance(v, str) for v in web.packages.values()))
         self.assertNotIn("pnpm", web.tools)
+        self.assertNotIn("t3", web.tools)
+        self.assertNotIn("chromium", web.packages)
 
     @patch("boxctl.core.output")
     def test_dpkg_status(self, output):
@@ -51,17 +53,14 @@ class DoctorTests(unittest.TestCase):
         version.return_value = "1.0.116"
         self.assertEqual(doctor.tool_check("grok").status, "OUTDATED")
 
-    @patch("boxctl.t3.services", return_value=("active", "inactive"))
-    @patch("boxctl.core.output", return_value='{"private":"sensitive example"}')
-    def test_unknown_status_never_prints_command_output(self, *_):
+    @patch("boxctl.core.output")
+    def test_t3_services_are_optional_and_conflicts_are_visible(self, output):
         profile = core.profile("base")
-        rows = list(doctor.services(profile))
-        self.assertEqual(rows[0].status, "UNKNOWN")
-        report = io.StringIO()
-        with redirect_stdout(report):
-            self.assertEqual(doctor.report(rows, profile, True), 1)
-        self.assertNotIn("sensitive", report.getvalue())
-        self.assertFalse(json.loads(report.getvalue())["ok"])
+        output.return_value = None
+        self.assertEqual(list(doctor.services(profile)), [])
+        output.side_effect = ["active", "active"]
+        self.assertEqual(list(doctor.services(profile))[0].status, "BROKEN")
+        self.assertTrue(all(c.args[0] == "systemctl" for c in output.call_args_list))
 
     @patch("boxctl.core.supported", return_value=False)
     @patch("boxctl.core.probe")

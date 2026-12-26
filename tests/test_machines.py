@@ -26,22 +26,36 @@ class MachineTests(unittest.TestCase):
         self.enterContext(redirect_stderr(io.StringIO()))
         self.enterContext(patch("boxctl.core.git", return_value="abc123"))
         self.update = self.enterContext(patch("boxctl.maintenance.update_checkout", return_value=False))
+        self.preflight = self.enterContext(patch("boxctl.ssh.preflight"))
+        self.configure = self.enterContext(patch("boxctl.ssh.configure"))
 
     @patch("boxctl.machines.cloud")
     @patch("boxctl.core.supported", return_value=False)
     def test_controller_creates_only_a_clean_web_box(self, _, cloud):
-        cloud.return_value = {"id": "m_fresh", "setup": {"exitCode": 0}}
+        cloud.side_effect = [
+            {"id": "m_fresh", "name": "box-2", "setup": {"exitCode": 0}},
+            {"id": "m_fresh"},
+        ]
         self.assertEqual(cli.main(["create", "box-2"]), 0)
         self.update.assert_called_once()
-        cloud.assert_called_once()
+        self.preflight.assert_called_once_with("box-2")
+        create, config = cloud.call_args_list
+        self.assertEqual(config.args, ("ssh-config", "m_fresh"))
+        self.configure.assert_called_once_with("box-2", "m_fresh", {"id": "m_fresh"})
         self.assertEqual(
-            cloud.call_args.args,
+            create.args,
             (
                 "create",
                 "--name",
                 "box-2",
                 "--template",
-                "agent-browser",
+                "universal",
+                "--vcpus",
+                "2",
+                "--mem-mib",
+                "4096",
+                "--auto-suspend",
+                "10m",
                 "--no-vault",
                 "--secrets",
                 "none",
@@ -49,17 +63,18 @@ class MachineTests(unittest.TestCase):
                 "-",
             ),
         )
-        script = cloud.call_args.kwargs["script"]
+        script = create.kwargs["script"]
         self.assertLess(len(script.encode()), 64000)
         self.assertIn("set -- abc123", script)
         self.assertIn("bin/boxctl update", script)
         self.assertNotIn("t3 up", script)
-        self.assertIn("boxctl link-t3 box-2", self.out.getvalue())
+        self.assertIn("Add environment > SSH and enter box-2", self.out.getvalue())
 
     @patch("boxctl.machines.cloud")
     def test_failed_setup_never_continues_or_deletes(self, cloud):
         for data in (
-            {"id": "m_x", "setup": {"exitCode": 1}},
+            {"id": "m_x", "name": "box-2", "setup": {"exitCode": 1}},
+            {"id": "m_x", "name": "other", "setup": {"exitCode": 0}},
             {"id": "m_x"},
             {"id": "wrong", "setup": {"exitCode": 0}},
         ):
@@ -79,60 +94,34 @@ class MachineTests(unittest.TestCase):
 
     @patch("boxctl.machines.subprocess.run")
     def test_dry_run_has_no_side_effects(self, run):
-        for action in ("create", "link-t3"):
-            self.assertEqual(cli.main([action, "box-2", "--dry-run"]), 0)
+        self.assertEqual(cli.main(["create", "box-2", "--dry-run"]), 0)
+        self.preflight.assert_not_called()
+        self.configure.assert_not_called()
         self.update.assert_not_called()
         run.assert_not_called()
         self.assertFalse(core.STATE.exists())
 
     @patch("boxctl.machines.cloud")
     def test_invalid_name_never_updates_or_reaches_cloud(self, cloud):
-        for action in ("create", "link-t3"):
-            self.assertEqual(cli.main([action, "box;command"]), 2)
+        self.assertEqual(cli.main(["create", "box;command"]), 2)
         self.update.assert_not_called()
         cloud.assert_not_called()
 
     @patch("boxctl.machines.cloud")
-    def test_link_requires_a_private_terminal(self, cloud):
-        self.assertEqual(cli.main(["link-t3", "box-2"]), 2)
-        self.update.assert_not_called()
+    def test_alias_conflict_stops_before_billing(self, cloud):
+        self.preflight.side_effect = core.Failure("alias taken")
+        self.assertEqual(cli.main(["create", "box-2"]), 2)
         cloud.assert_not_called()
 
-    @patch("boxctl.core.supported", return_value=False)
-    @patch("boxctl.machines.require_terminal")
     @patch("boxctl.machines.cloud")
-    @patch("boxctl.machines.subprocess.run")
-    def test_link_uses_interactive_ssh_by_id(self, run, cloud, *_):
-        cloud.return_value = {"id": "m_123", "name": "box-2", "state": "running"}
-        run.return_value = subprocess.CompletedProcess([], 0)
-        self.assertEqual(cli.main(["link-t3", "box-2"]), 0)
-        cloud.assert_called_once_with("get", "box-2", dry=False)
-        self.update.assert_called_once()
-        run.assert_called_once()
-        command = run.call_args.args[0]
-        self.assertEqual(command[:-1], ["instabox", "ssh", "m_123", "--no-paste", "--", "-t"])
-        self.assertIn("python3 -B -m boxctl.t3 box-2", command[-1])
-        self.assertEqual(run.call_args.kwargs, {})
-        self.assertFalse((core.STATE / "maintenance.log").exists())
-        cloud.return_value.update(state="suspended", autoSuspendedAt="date")
-        run.return_value = subprocess.CompletedProcess([], 1)
-        self.assertEqual(cli.main(["link-t3", "box-2"]), 2)
-        self.assertEqual(run.call_count, 2)
-
-    @patch("boxctl.machines.require_terminal")
-    @patch("boxctl.machines.cloud")
-    @patch("boxctl.machines.subprocess.run")
-    def test_link_rejects_wrong_machine_or_state(self, run, cloud, _):
-        for override in (
-            {"id": "bad"},
-            {"name": "another"},
-            {"state": "stopped"},
-            {"state": "suspended"},
-            {"metadata": {"setupStatus": "failed"}},
-        ):
-            cloud.return_value = {"id": "m_123", "name": "box-2", "state": "running"} | override
-            self.assertEqual(cli.main(["link-t3", "box-2"]), 2)
-        run.assert_not_called()
+    def test_failed_ssh_never_claims_success_or_deletes_the_box(self, cloud):
+        cloud.side_effect = [{"id": "m_new", "name": "box-2", "setup": {"exitCode": 0}}, {}]
+        self.configure.side_effect = core.Failure("login PATH")
+        with redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(cli.main(["create", "box-2"]), 2)
+        self.assertIn("box-2 exists", err.getvalue())
+        self.assertNotIn("is ready", self.out.getvalue())
+        self.assertEqual(cloud.call_count, 2)
 
     def test_removed_commands_and_flags_are_not_accepted(self):
         for args in (
@@ -145,7 +134,8 @@ class MachineTests(unittest.TestCase):
             "create x --snapshot old",
             "update --no-self",
             "update --tools",
-            "link-t3 box --json",
+            "link-t3 box",
+            "ssh-config box",
             "update --profile base",
         ):
             with self.subTest(args=args), self.assertRaises(SystemExit):

@@ -94,12 +94,6 @@ class MaintenanceTests(Isolated):
             maintenance.apt(run, core.Profile("test", {}, {}))
         self.assertNotIn("upgrade", [call.args[-1] for call in run.command.call_args_list])
 
-    @patch("boxctl.core.binary", return_value="/usr/local/bin/t3")
-    def test_no_t3_restart(self, _):
-        run = Mock()
-        maintenance.tool(run, "t3", "vendor")
-        run.command.assert_not_called()
-
     @patch("boxctl.core.binary", return_value="/usr/local/bin/grok")
     @patch("boxctl.doctor.version_of", return_value="1.0.116")
     def test_legacy_grok_uses_unified_channel(self, *_):
@@ -130,10 +124,9 @@ class MaintenanceTests(Isolated):
     @patch("boxctl.cli.os.getuid", return_value=1000)
     @patch("boxctl.maintenance.update_checkout", return_value=True)
     @patch("boxctl.cli.os.execv", side_effect=SystemExit(0))
-    @patch("boxctl.machines.require_terminal")
     @patch("boxctl.machines.cloud", side_effect=AssertionError("cloud call before restart"))
-    def test_updated_code_restarts_with_original_action(self, _cloud, _tty, restart, *_):
-        for args in (["update"], ["create", "box-2"], ["link-t3", "box-2"]):
+    def test_updated_code_restarts_with_original_action(self, _cloud, restart, *_):
+        for args in (["update"], ["create", "box-2"]):
             with self.assertRaises(SystemExit):
                 cli.main(args)
             self.assertEqual(restart.call_args.args[1][2:], args)

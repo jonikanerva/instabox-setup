@@ -1,23 +1,21 @@
 # instabox-setup
 
 Use `boxctl` to create and maintain Debian 13 amd64 web development machines.
-Each box starts from the InstaBox `agent-browser` template with its own home.
-Each box can become a separate T3 Code environment.
+Each box starts from a fresh `universal` template. T3 Code for Mac connects
+over SSH and manages the remote runtime. Every machine gets its own T3 home.
 
 | Where | Command | Result |
 | --- | --- | --- |
-| Mac | `boxctl create box-2` | Create a machine, install the web tools and check the installation |
-| Mac | `boxctl link-t3 box-2` | Optionally sign this box in to T3 Connect |
+| Mac | `boxctl create box-2` | Create the box, install the web tools and verify its SSH alias |
 | Linux box | `boxctl update` | Install missing tools, update the system and check local health |
 | Linux box | `boxctl doctor` | Diagnose local problems without installing or upgrading anything |
 
-Use `--dry-run` with the first three commands to preview the work. Use
-`boxctl doctor --json` for agents. A dry run does not fetch updates, contact
-InstaBox, start a service or authorize a device.
+Use `--dry-run` with `create` or `update` for a preview without changing
+files or contacting InstaBox. Use `boxctl doctor --json` for agents.
 
 ## Set up the Mac once
 
-Use Python 3.11+, Git and an authenticated [InstaBox CLI](https://instabox.sh/docs/reference/cli).
+Use Python 3.11+, Git, OpenSSH and an authenticated [InstaBox CLI](https://instabox.sh/docs/reference/cli).
 Clone this repository into `~/Sites/instabox-setup` if needed. For an
 existing clone, start with the `cd` command. After the first release, use
 a clean checkout of `main`.
@@ -33,72 +31,69 @@ export PATH="$HOME/Sites/instabox-setup/bin:$PATH"
 
 Put the export in `~/.zshrc` to keep it across sessions, or use
 `bin/boxctl` from the checkout. The Mac only needs this repository.
-Before each real `create`, `link-t3` or `update`, boxctl fetches `origin/main`,
+Before each real `create` or `update`, boxctl fetches `origin/main`,
 fast-forwards its own checkout and restarts if the code changed.
 Local edits, unexpected origins and divergent histories stop the operation.
 
-## Create a box
+## Create a box and open it in T3 Code
+
+Use a paid InstaBox plan that supports the `universal` template, 2 vCPUs,
+4 GiB of memory and a 10-minute idle timeout. Creation can incur charges.
+The box uses the standard persistent disk. Boxctl does not fall back to
+a different size or template.
 
 ```sh
 boxctl create box-2 --dry-run
 boxctl create box-2
 ```
 
-Creation can incur charges. The controller disables Vault and secret delivery.
-[bootstrap.sh](bootstrap.sh) checks for existing T3 state and common sign-in
-files, clones this repository in the new home, checks the controller revision,
-runs `boxctl update` and repeats the identity checks. It never signs in.
-InstaBox limits setup to ten minutes. If setup fails, inspect
-`instabox get box-2` and the existing machine before retrying. A failed
-setup can leave a billable machine.
+Once the SSH check passes, open **Settings → Environments → Add environment
+→ SSH** in T3 Code for Mac and enter `box-2`. T3 downloads its runtime to
+the box, starts or reuses the server and forwards ports. The same alias
+works in a terminal with `ssh box-2`. No T3 Connect subscription, public
+T3 port or Tailscale setup is required. Leave the separate InstaBox T3
+integration off to avoid a second environment on the same machine.
 
-## Choose how to reach T3 Code
+### What creation changes
 
-Both options run agents on the box. The T3 data directory holds the
-environment identity and history. Keep it local to that machine. Never
-copy it from another box. Use one server for that home.
+- **On the box** — [bootstrap.sh](bootstrap.sh) checks for inherited T3
+  state and common sign-in files. It clones the published setup revision,
+  runs `boxctl update` and checks for inherited state again. It adds
+  `~/.local/bin` to the login PATH in `~/.profile` if needed. Creation
+  disables Vault and secret delivery. Sign in to providers separately.
+- **On the Mac** — boxctl gets the SSH settings for the returned machine
+  ID from `instabox ssh-config`. It writes `~/.ssh/instabox/box-2.conf` and
+  prepends one Include line to `~/.ssh/config`. Existing named aliases,
+  edited generated files and symlinks at the managed paths block setup.
+  Recreating a deleted machine under the same name replaces its unchanged
+  managed alias with the new machine ID.
+- **Before reporting success** — boxctl checks the destination, connects
+  with OpenSSH in batch mode and confirms that a non-interactive login
+  shell finds `boxctl`, `claude`, `codex`, `agy` and `grok`.
 
-### T3 Connect
+### Certificate renewal and idle time
 
-Run this once from a private terminal on the Mac after creation.
+The SSH alias uses the CLI's identity, short-lived certificate and trusted
+host file. Strict host checking stays on. An OpenSSH Match rule runs the
+[renewal helper](boxctl/ssh_cert.py) for that alias. It calls
+`instabox ssh-cert` only if the certificate is missing or close to expiry,
+or the cached expiration is missing. Parallel sessions share a lock.
+A failed renewal blocks the connection. Keep the controller checkout,
+Python interpreter and InstaBox CLI in place and stay signed in on the Mac.
 
-```sh
-boxctl link-t3 box-2
-```
+There is no scheduled refresh. Resolving a named alias, even with `ssh -G`,
+can renew a certificate. Renewal and SSH connections can wake an automatically
+paused box. Disconnect unused environments in T3 to avoid repeated wakeups.
+Use `instabox resume box-2` after a manual pause or `instabox start box-2`
+after a stop.
 
-Boxctl resolves the name to a machine ID and opens an interactive SSH
-session for setup. It runs `t3 up --connect --no-lan --headless` on the box.
-Complete the sign-in on your device. Keep the link and code private.
-Boxctl does not capture the sign-in output in setup metadata or maintenance
-logs. It checks the user service and Connect settings, then names the new
-environment `box-2`. Confirm the connection in T3 Code on your device.
+InstaBox limits the setup script to ten minutes. A setup or SSH error can
+leave a billable machine. Check `instabox get box-2` before retrying. For a
+failed SSH check, test `ssh box-2` and the remote login PATH. Use
+`instabox ssh box-2` for direct maintenance even if alias setup failed.
+Deleting a box also deletes its local T3 history and files. Save work first.
 
-The background service lets devices signed in to your T3 account find the
-box. An already connected machine keeps its existing name and identity.
-If an earlier sign-in was interrupted, review `t3 status` before proceeding.
-Boxctl will not switch an existing T3 home, restart a service or disable the
-separate [InstaBox T3 integration](https://instabox.sh/docs/use-cases/ade/t3-code).
-That integration can use a second server and a different home.
-
-### SSH in T3 Code for Mac
-
-Skip `link-t3`. Run `instabox ssh-config box-2` on the Mac and add the
-printed Host block to `~/.ssh/config` once. Use the alias in T3 Code under
-Settings → Environments → Add environment → SSH. T3 Code installs its
-runtime, starts or reuses a server and manages the tunnel. Check that
-the provider commands are on the remote login PATH.
-
-```sh
-ssh box-2 'sh -lc "command -v claude codex"'
-```
-
-Use the alias from the Host block if it differs. Refresh an expired
-certificate with `instabox ssh-cert box-2`. An ordinary SSH connection can
-wake an automatically paused box. For Connect, use `instabox wake box-2`
-if the box is offline after an idle pause. A manually stopped or suspended
-machine requires `instabox start` or `instabox resume`.
-
-See [T3 remote access](https://t3.codes/docs/remote-access),
+See [T3 desktop-managed SSH](https://t3.codes/docs/remote-access),
 [InstaBox SSH](https://instabox.sh/docs/access/ssh) and
 [automatic pause and wake](https://instabox.sh/docs/machines/auto-pause).
 
@@ -123,24 +118,24 @@ boxctl doctor --json
   It links Claude and Codex roles and skills. Conflicting files and
   unrelated links are preserved.
 - The [base tools](profiles/base.toml) include GitHub CLI, mise, rustup,
-  Claude Code, Codex, Antigravity (`agy`), Grok Build (`grok`) and T3.
+  Claude Code, Codex, Antigravity (`agy`), and Grok Build (`grok`).
   The [web tools](profiles/web.toml) add Docker, PostgreSQL clients,
-  Chromium, browser libraries, Railway and Neon. Existing npm tools keep
+  browser libraries, Railway and Neon. Existing npm tools keep
   their known prefix. New ones use a user-owned prefix. Vendor installers
   run as the user. Sign in to your services on each machine as needed.
-- Use `t3 update` separately during downtime for an existing T3 CLI.
-  Updating it can restart the server and interrupt active work. InstaBox
-  owns the kernel and system Node/npm. Each project owns its runtime pins.
+- T3 Desktop manages the T3 runtime. Projects own their runtime pins and
+  headless browser installations. Boxctl leaves existing T3 services,
+  desktop environments and browsers alone. InstaBox owns the kernel and
+  system Node/npm.
 - `update` runs the same checks as `doctor` after maintenance. Independent
   steps can finish after an error. Fix the reported problem and rerun
   `update`. The per-user lock and summary log are in `~/.local/state/boxctl`.
   Schedule updates yourself. There is no automatic rollback.
 
-`doctor` checks local packages, CLI versions, disk space, Docker, T3 service
-configuration, Git checkouts and links. It uses the last fetched Git refs.
+`doctor` checks local packages, CLI versions, disk space, Docker, competing T3
+services, Git checkouts and links. It uses the last fetched Git refs.
 It does not query release feeds, refresh APT, test remote access or check
-account sign-ins. A box without a Connect service can pass. Two active
-T3 services need manual review. Exit 0 means success, 1 means a check or
+account sign-ins. Exit 0 means success, 1 means a check or
 maintenance step needs attention, and 2 indicates a usage or operational error.
 
 ## Development
@@ -150,11 +145,11 @@ bash -n bootstrap.sh
 python3 -B -m unittest discover -s tests -v
 bin/boxctl --help
 bin/boxctl create example --dry-run
-bin/boxctl link-t3 example --dry-run
 ```
 
-Tests isolate homes, use temporary Git repositories and simulate external
-operations. In an authorized live trial, create two boxes, check the login
-PATH and connect each one separately. Confirm distinct T3 environment IDs.
-Verify that each ID survives update, pause/resume and stop/start. Test a
-representative project and remove trial machines when finished.
+Tests use temporary homes, Git repositories, OpenSSH configuration parsing
+and simulated external operations. In an authorized live trial, create two
+boxes from a Mac and check that their T3 environment IDs differ and survive
+maintenance, idle pause and restart. Test renewal after certificate expiry,
+idle billing with T3 connected and disconnected, a representative build,
+and headless browser tests within 4 GiB. Remove trial boxes when finished.

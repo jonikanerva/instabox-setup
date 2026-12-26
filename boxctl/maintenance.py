@@ -18,7 +18,6 @@ VENDOR = {
     "grok": "https://x.ai/cli/unified/install.sh",
     "mise": "https://mise.run",
     "rustup": "https://sh.rustup.rs",
-    "t3": "https://t3.codes/install.sh",
 }
 UPDATES = {
     "agy": ["update"],
@@ -249,7 +248,7 @@ def npm_install(run, name, package, path):
 def tool(run, name, method):
     path = core.binary(name)
     if not path and method == "image":
-        raise Failure("missing image prerequisite, check the agent-browser template")
+        raise Failure("missing image prerequisite, check the universal template")
     if path and name in ("node", "npm"):
         return
     if path and name == "grok":
@@ -263,8 +262,6 @@ def tool(run, name, method):
         npm_install(run, name, method[4:], path)
     elif not path:
         vendor_install(run, name)
-    elif name == "t3":
-        run.note("Check T3 separately and run t3 update during downtime")
     elif (
         name == "rustup"
         and Path(path) == Path("/usr/local/bin/rustup")

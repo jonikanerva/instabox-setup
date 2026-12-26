@@ -15,13 +15,12 @@ def parser():
     )
     root = cli.add_subparsers(dest="action", required=True)
     for action, description in (
-        ("create", "controller: create a fresh web machine (may incur charges)"),
-        ("link-t3", "controller: enable optional T3 Connect from a private terminal"),
+        ("create", "controller: create a web machine and set up SSH (may incur charges)"),
         ("update", "box: install missing tools, update the machine and check the result"),
         ("doctor", "box: diagnose local packages, tools, services and links"),
     ):
         sub = root.add_parser(action, help=description, description=description, allow_abbrev=False)
-        if action in ("create", "link-t3"):
+        if action == "create":
             sub.add_argument("name", help="InstaBox machine name")
         if action == "doctor":
             sub.add_argument("--json", action="store_true", help="print a machine-readable report")
@@ -61,8 +60,6 @@ def main(argv=None):
                 raise Failure("Run boxctl as the development user, not as root")
         else:
             machines.validate(args.name)
-            if args.action == "link-t3" and not args.dry_run:
-                machines.require_terminal()
 
         run = maintenance.Run(args.dry_run)
         with contextlib.nullcontext() if run.dry else maintenance.lock(core.STATE):
@@ -73,11 +70,7 @@ def main(argv=None):
                 os.execv(sys.executable, [sys.executable, str(core.ROOT / "bin/boxctl"), *argv])
             if args.action == "update":
                 return update(run)
-            if args.action == "create":
-                machines.create(args.name, run.dry)
-                return 0
-        # An interactive sign-in can take several minutes.
-        machines.link_t3(args.name, run.dry)
+            machines.create(args.name, run.dry)
     except (OSError, Failure) as exc:
         print(f"boxctl: {exc}", file=sys.stderr)
         return 2

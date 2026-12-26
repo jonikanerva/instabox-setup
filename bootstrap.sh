@@ -28,4 +28,13 @@ if [[ -n "$revision" && "$(git rev-parse HEAD)" != "$revision" ]]; then
 fi
 
 bin/boxctl update
+
+# T3 Desktop starts its providers from a non-interactive login shell.
+if ! PATH=/usr/local/bin:/usr/bin:/bin /bin/sh -lc 'command -v boxctl' >/dev/null 2>&1; then
+  if [[ -L "$HOME/.profile" || ( -e "$HOME/.profile" && ! -f "$HOME/.profile" ) ]]; then
+    echo "Cannot safely add the user bin directory to the login PATH." >&2
+    exit 1
+  fi
+  printf '\n%s\n' 'export PATH="$HOME/.local/bin:$PATH"' >> "$HOME/.profile"
+fi
 check_fresh
