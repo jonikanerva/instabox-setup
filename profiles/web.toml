@@ -1,0 +1,28 @@
+# Set this only after two independent clone tests pass.
+# snapshot = "web-debian13-YYYYMMDD-HHMMSS"
+
+# The web profile adds these requirements to base.
+[packages]
+docker-ce = "docker"
+docker-compose-plugin = ""
+postgresql-client = "psql"
+libssl-dev = ""
+libpq-dev = ""
+chromium = "chromium"
+libnss3 = ""
+"libatk-bridge2.0-0t64" = ""
+libasound2t64 = ""
+libgbm1 = ""
+libxkbcommon0 = ""
+libxcomposite1 = ""
+libxdamage1 = ""
+libxfixes3 = ""
+libxrandr2 = ""
+"libpango-1.0-0" = ""
+libcairo2 = ""
+libcups2t64 = ""
+fonts-liberation = ""
+
+[tools]
+railway = "npm:@railway/cli"
+neon = "npm:neon"

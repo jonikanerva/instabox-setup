@@ -1,0 +1,32 @@
+# Set this only after two independent clone tests pass.
+# snapshot = "base-debian13-YYYYMMDD-HHMMSS"
+
+# Debian package name = command to look up, or "" for libraries.
+[packages]
+ca-certificates = ""
+git = "git"
+gh = "gh"
+curl = "curl"
+wget = "wget"
+jq = "jq"
+ripgrep = "rg"
+rsync = "rsync"
+zip = "zip"
+unzip = "unzip"
+xz-utils = "xz"
+python3 = "python3"
+build-essential = "make"
+pkg-config = "pkg-config"
+
+# Command = installation method. The system Node runs global CLIs.
+[tools]
+node = "image"
+npm = "image"
+instabox = "image"
+mise = "vendor"
+rustup = "vendor"
+claude = "npm:@anthropic-ai/claude-code"
+codex = "npm:@openai/codex"
+agy = "vendor"
+grok = "vendor"
+t3 = "vendor"
