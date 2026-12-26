@@ -108,7 +108,7 @@ cat "$HOME/response"
         self.assertIn(f"certificatefile {self.cert}\n", options)
         self.assertIn("identitiesonly yes\n", options)
         self.assertIn("forwardagent no\n", options)
-        self.assertNotIn("proxycommand ", options)
+        self.assertNotRegex(options, r"(?m)^proxycommand\s")
 
     def test_parallel_renewal_for_selected_machine_only(self):
         self.install()
@@ -119,20 +119,20 @@ cat "$HOME/response"
         self.assertFalse(self.issued.exists())
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             for result in pool.map(self.resolve, ["box-2"] * 4):
-                self.assertNotIn("proxycommand ", result.stdout)
+                self.assertNotRegex(result.stdout, r"(?m)^proxycommand\s")
         self.assertEqual(self.issued.read_text(), "m_abc\n")
 
     def test_missing_or_expired_cert_does_not_fall_back_to_another_identity(self):
         self.install()
         self.cert.unlink()
         result = self.resolve("box-2")
-        self.assertIn("proxycommand /usr/bin/false", result.stdout)
+        self.assertIn("proxycommand /usr/bin/false", result.stdout.splitlines())
         self.cert.touch()
         self.stamp.write_text("0")
         for response in ("sensitive example", '{"id":"m_wrong","expiresAt":"2099-01-01T00:00:00Z"}'):
             self.response.write_text(response)
             result = self.resolve("box-2")
-            self.assertIn("proxycommand /usr/bin/false", result.stdout)
+            self.assertIn("proxycommand /usr/bin/false", result.stdout.splitlines())
             self.assertNotIn(response, result.stderr)
 
     def test_reject_existing_alias_in_user_config_or_included_file(self):
