@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run on a new or recognised box. Never put credentials in the setup output.
+# Run on a new, recognised or explicitly confirmed box. Never print credentials.
 set -euo pipefail
 revision="${1:-}"
 mode="${2:-new}"
@@ -19,15 +19,36 @@ check_fresh() {
   done
 }
 
+check_manual() {
+  # Refuse an incompatible guest before cloning or changing an existing checkout.
+  python3 -I -c '
+import os, platform, sys
+release = platform.freedesktop_os_release()
+sys.exit(not (
+    sys.version_info >= (3, 11) and os.getuid() != 0
+    and (release.get("ID"), release.get("VERSION_ID"), platform.machine()) == ("debian", "13", "x86_64")
+))
+' && command -v git >/dev/null && sudo -n true
+}
+
 cd "$HOME"
 export PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
 export GIT_TERMINAL_PROMPT=0
 echo "Check machine identity"
 fresh=true
-if [[ "$mode" != new && -f "$done_file" ]]; then fresh=false; fi
+if [[ "$mode" == manual ]]; then
+  if ! check_manual; then
+    echo "FAILED Guest prerequisites" >&2
+    exit 1
+  fi
+  fresh=false
+elif [[ "$mode" != new && -f "$done_file" ]]; then
+  fresh=false
+fi
 if "$fresh"; then check_fresh; fi
 
-if [[ "$mode" == new || ( "$mode" == retry && ! -e instabox-setup && ! -L instabox-setup ) ]]; then
+if [[ "$mode" == new || ( ( "$mode" == retry || "$mode" == manual ) &&
+      ! -e instabox-setup && ! -L instabox-setup ) ]]; then
   echo "Clone instabox-setup"
   git clone --branch main --single-branch "$repo"
   cd instabox-setup
@@ -37,7 +58,11 @@ else
   if [[ -L instabox-setup || ! -d instabox-setup/.git ]]; then exit 1; fi
   cd instabox-setup
   # Bash 3.2 can continue past a false [[ ... ]] even with set -e.
-  [[ "$(git remote get-url origin)" == "$repo" ]] || exit 1
+  origin=$(git remote get-url origin)
+  case "${origin%.git}" in
+    "${repo%.git}"|git@github.com:jonikanerva/instabox-setup|ssh://git@github.com/jonikanerva/instabox-setup) ;;
+    *) exit 1 ;;
+  esac
   [[ "$(git branch --show-current)" == main ]] || exit 1
   changes=$(git status --porcelain --untracked-files=normal)
   [[ -z "$changes" ]] || exit 1

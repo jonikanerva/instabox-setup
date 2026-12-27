@@ -174,6 +174,33 @@ class MaintenanceTests(Isolated):
         maintenance.apply(run, profile)
         run.step.assert_not_called()
 
+    @patch.dict(os.environ, BOXCTL_PROVISION="manual")
+    @patch("boxctl.doctor.inspect")
+    def test_manual_box_checks_prerequisites_before_repairing_only_missing_tools(self, inspect):
+        run = self.run_steps
+        run.start("update")
+        self.assertTrue(run.remote)
+        profile = core.profile("web")
+        with patch.object(run, "step") as step:
+            inspect.return_value = [
+                doctor.Check("node", "MISSING", "image runtime"),
+                doctor.Check("git", "MISSING", "package"),
+            ]
+            with self.assertRaises(core.Failure):
+                maintenance.apply(run, profile)
+            step.assert_not_called()
+            inspect.return_value = [
+                doctor.Check("claude", "OK", "installed"),
+                doctor.Check("link .local/bin/boxctl", "MISSING", "link"),
+                doctor.Check("agy", "MISSING", "command"),
+            ]
+            maintenance.apply(run, profile)
+            self.assertEqual([c.args[0] for c in step.call_args_list], ["Link boxctl", "agy"])
+            step.reset_mock()
+            inspect.return_value = []
+            maintenance.apply(run, profile)
+            step.assert_not_called()
+
     def test_success_removes_only_this_runs_log(self):
         old = self.home / "boxctl-update-previous.log"
         old.write_text("previous failure")

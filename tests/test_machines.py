@@ -119,6 +119,100 @@ class MachineTests(unittest.TestCase):
             "metadata": {"boxctl": "web-v1", "setupStatus": status},
         }
 
+    def manual(self):
+        return self.machine() | {
+            "template": {"id": "agent-browser"},
+            "metadata": {},
+            "spec": {"persistentDiskGiB": 20, "vcpus": 4, "memMiB": 8192},
+        }
+
+    @patch("boxctl.machines.cloud")
+    def test_confirm_manual_once_then_repair_by_id_and_reinstall_ssh(self, cloud):
+        small = self.manual()
+        grown = small | {"spec": small["spec"] | {"persistentDiskGiB": 30}}
+        entry = {"id": "m_existing"}
+        cloud.side_effect = [small, small, {}, grown, entry, grown, grown, entry]
+        stream = self.stream()
+        with (
+            patch("sys.stdin.isatty", return_value=True),
+            patch("builtins.input", return_value="Yes") as ask,
+        ):
+            self.assertEqual(cli.main(["create", "box-2"]), 0, self.err.getvalue())
+            ask.assert_called_once()
+            self.assertIn("box-2", ask.call_args.args[0])
+            self.assertIn("m_existing", ask.call_args.args[0])
+            self.assertIn("Grow /data from 20 to 30 GiB (may incur charges)", self.out.getvalue())
+        with patch("sys.stdin.isatty", return_value=False):
+            self.assertEqual(cli.main(["create", "box-2"]), 0, self.err.getvalue())
+        self.assertEqual(
+            [call.args for call in cloud.call_args_list],
+            [
+                ("get", "box-2"), ("get", "m_existing"), ("resize", "m_existing", "--disk", "30"),
+                ("get", "m_existing"), ("ssh-config", "m_existing"),
+                ("get", "box-2"), ("get", "m_existing"), ("ssh-config", "m_existing"),
+            ],
+        )
+        self.assertEqual(stream.call_count, 2)
+        for call in stream.call_args_list:
+            self.assertEqual(call.args[0][:3], ["instabox", "exec", "m_existing"])
+            self.assertEqual(call.args[0][-2:], ["abc123", "manual"])
+        self.assertEqual(self.configure.call_count, 2)
+        self.configure.assert_called_with("box-2", "m_existing", entry)
+        self.assertEqual((core.STATE / "m_existing.managed").stat().st_mode & 0o777, 0o600)
+
+        # A replacement with the same name, or a renamed machine, requires new consent.
+        for data in (grown | {"id": "m_replacement"}, grown | {"name": "other"}):
+            cloud.reset_mock()
+            cloud.side_effect = [data]
+            with (
+                patch("sys.stdin.isatty", return_value=True),
+                patch("builtins.input", return_value="n") as ask,
+            ):
+                self.assertEqual(cli.main(["create", data["name"]]), 2)
+                ask.assert_called_once()
+            cloud.assert_called_once_with("get", data["name"])
+        self.assertEqual(stream.call_count, 2)
+
+    @patch("boxctl.machines.cloud")
+    def test_manual_choice_defaults_to_no_before_guest_or_disk_changes(self, cloud):
+        cloud.return_value = self.manual() | {"template": {"id": "universal"}, "state": "paused"}
+        stream = self.stream()
+        for tty, answer in (
+            (False, "yes"), (True, ""), (True, "no"), (True, EOFError), (True, KeyboardInterrupt)
+        ):
+            cloud.reset_mock()
+            with (
+                patch("sys.stdin.isatty", return_value=tty),
+                patch("builtins.input", side_effect=[answer]) as ask,
+            ):
+                self.assertEqual(cli.main(["create", "box-2"]), 2)
+                self.assertEqual(ask.called, tty)
+            cloud.assert_called_once_with("get", "box-2")
+        stream.assert_not_called()
+        self.configure.assert_not_called()
+        self.assertFalse(list(core.STATE.glob("*.managed")))
+
+    @patch("boxctl.machines.cloud")
+    def test_manual_failure_defers_disk_and_approval_until_setup_succeeds(self, cloud):
+        box = self.manual() | {"metadata": {"setupStatus": "succeeded"}}
+        cloud.return_value = box
+        self.stream("private\nFAILED Guest prerequisites\n", 1)
+        with patch("sys.stdin.isatty", return_value=True), patch("builtins.input", return_value="y") as ask:
+            self.assertEqual(cli.main(["create", "box-2"]), 2)
+            cloud.assert_called_once_with("get", "box-2")
+            self.assertIn("Debian 13", self.err.getvalue())
+            self.assertNotIn("private", self.err.getvalue() + self.out.getvalue())
+            self.assertFalse(list(core.STATE.glob("*.managed")))
+            self.stream()
+            cloud.side_effect = [box, box, core.Failure("quota")]
+            self.assertEqual(cli.main(["create", "box-2"]), 2)
+            self.assertEqual(ask.call_count, 2)
+            self.configure.assert_not_called()
+            cloud.side_effect = [box, box, {}, self.machine(), {}]
+            self.assertEqual(cli.main(["create", "box-2"]), 0)
+            self.assertEqual(ask.call_count, 2)
+            self.configure.assert_called_once()
+
     @patch("boxctl.machines.cloud")
     def test_retry_and_repeat_target_the_same_machine_by_id(self, cloud):
         original = self.machine()
@@ -202,10 +296,18 @@ class MachineTests(unittest.TestCase):
             self.machine() | {"name": "other"},
             self.machine() | {"id": "invalid"},
             self.machine() | {"template": {"id": "t3"}},
+            self.manual() | {"metadata": {"boxctl": "unknown"}},
+            self.manual() | {"metadata": {"setupStatus": "pending"}},
+            self.manual() | {"template": {"id": "android"}},
+            self.manual() | {"metadata": None},
+            self.manual() | {"spec": {}},
+            self.manual() | {"id": "invalid"},
         ):
             cloud.reset_mock()
             cloud.return_value = data
-            self.assertEqual(cli.main(["create", "box-2"]), 2)
+            with patch("sys.stdin.isatty", return_value=True), patch("builtins.input") as ask:
+                self.assertEqual(cli.main(["create", "box-2"]), 2)
+                ask.assert_not_called()
             cloud.assert_called_once_with("get", "box-2")
         self.configure.assert_not_called()
 
@@ -292,6 +394,8 @@ class MachineTests(unittest.TestCase):
     def test_dry_run_has_no_side_effects(self, run):
         self.assertEqual(cli.main(["create", "box-2", "--dry-run"]), 0)
         self.assertIn("instabox resize box-2 --disk 30", self.out.getvalue())
+        self.assertIn("confirm once", self.out.getvalue())
+        self.assertIn("agent-browser", self.out.getvalue())
         self.preflight.assert_not_called()
         self.configure.assert_not_called()
         self.update.assert_not_called()
@@ -394,11 +498,14 @@ if [[ -n "$SEED_STATE" ]]; then mkdir -p "$HOME/.t3/userdata"; fi
                 self.assertEqual(result.returncode, expected, result.stderr)
                 self.assertEqual((home / "updated").exists(), revision == "abc123")
 
-    def test_resume_fast_forwards_a_clean_checkout_and_preserves_later_sign_ins(self):
+    def bootstrap_repo(self, *, clone=True):
         home = self.home.resolve()
         repo = home / "source" / "instabox-setup"
         checkout = home / "instabox-setup"
-        env = {"HOME": str(home), "PATH": os.defpath, "GIT_CONFIG_NOSYSTEM": "1"}
+        env = {
+            "HOME": str(home), "PATH": os.defpath, "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_ALLOW_PROTOCOL": "file",
+        }
         script = isolated_bootstrap(home)
         script.write_text(
             script.read_text().replace("https://github.com/jonikanerva/instabox-setup.git", str(repo))
@@ -420,14 +527,15 @@ if [[ -n "$SEED_STATE" ]]; then mkdir -p "$HOME/.t3/userdata"; fi
         stub.chmod(0o755)
         git("-C", repo, "add", "bin/boxctl")
         git("-C", repo, "commit", "-m", "old")
-        git("clone", repo, checkout)
+        if clone:
+            git("clone", repo, checkout)
         stub.write_text('#!/bin/bash\nset -eu\necho "$BOXCTL_PROVISION $1" >> "$HOME/attempts"\n')
         git("-C", repo, "commit", "-am", "fixed")
         head = git("-C", repo, "rev-parse", "HEAD")
 
-        def resume(revision=head):
+        def resume(revision=head, mode="existing"):
             return subprocess.run(
-                ["/bin/bash", "-s", "--", revision, "existing"],
+                ["/bin/bash", "-s", "--", revision, mode],
                 input=script.read_text(),
                 cwd=home,
                 env=env,
@@ -435,6 +543,56 @@ if [[ -n "$SEED_STATE" ]]; then mkdir -p "$HOME/.t3/userdata"; fi
                 capture_output=True,
             )
 
+        return git, resume, checkout
+
+    def test_manual_bootstrap_keeps_existing_state_without_a_provisioned_marker(self):
+        git, resume, checkout = self.bootstrap_repo(clone=False)
+        binary = self.home / ".local/bin"
+        binary.mkdir(parents=True)
+        # No host OS, sudo access or real provider state is needed.
+        python = binary / "python3"
+        sudo = binary / "sudo"
+        python.write_text('#!/bin/sh\nexit 1\n')
+        sudo.write_text('#!/bin/sh\ntest "$*" = "-n true"\n')
+        for path in (python, sudo):
+            path.chmod(0o755)
+        saved = [
+            self.home / ".t3/userdata/statev2.sqlite", self.home / ".codex/auth.json",
+            self.home / ".config/gh/hosts.yml", self.home / "project/local-edit",
+        ]
+        for path in saved:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("keep")
+        refused = resume(mode="manual")
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("FAILED Guest prerequisites", refused.stderr)
+        self.assertFalse(checkout.exists())
+        python.write_text('#!/bin/sh\ntest "$1" = -I && test "$2" = -c\n')
+        for mode in ("new", "retry", "existing"):
+            self.assertNotEqual(resume(mode=mode).returncode, 0)
+            self.assertFalse(checkout.exists())
+        result = resume(mode="manual")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Clone instabox-setup", result.stdout)
+        dirty = checkout / "local"
+        dirty.write_text("keep")
+        self.assertNotEqual(resume(mode="manual").returncode, 0)
+        self.assertEqual(dirty.read_text(), "keep")
+        dirty.unlink()
+        original = git("-C", checkout, "remote", "get-url", "origin")
+        git("-C", checkout, "remote", "set-url", "origin", str(self.home / "other"))
+        self.assertNotEqual(resume(mode="manual").returncode, 0)
+        git("-C", checkout, "remote", "set-url", "origin", original)
+        result = resume(mode="manual")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Check existing checkout", result.stdout)
+        self.assertEqual((self.home / "attempts").read_text().splitlines(), ["manual update"] * 2)
+        for path in saved:
+            self.assertEqual(path.read_text(), "keep")
+
+    def test_resume_fast_forwards_a_clean_checkout_and_preserves_later_sign_ins(self):
+        git, resume, checkout = self.bootstrap_repo()
+        home = self.home.resolve()
         before = git("-C", checkout, "rev-parse", "HEAD")
         git("-C", checkout, "config", "status.showUntrackedFiles", "no")
         dirty = checkout / "keep"

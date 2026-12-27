@@ -63,6 +63,7 @@ class Run:
             "new",
             "retry",
             "existing",
+            "manual",
         )
         self.compact = action == "update" and not self.dry and not self.remote
         if not self.dry and not self.remote:
@@ -343,7 +344,7 @@ def tool(run, name, method):
     action = "Checking" if method == "image" else ("Updating" if path else "Installing")
     run.tool_progress(action, name)
     if not path and method == "image":
-        raise Failure("missing image prerequisite, check the universal template")
+        raise Failure("missing image prerequisite, check the box template")
     if path and name in ("node", "npm"):
         return
     if path and name == "grok":
@@ -377,9 +378,15 @@ def tool(run, name, method):
 
 def apply(run, profile):
     issues = None
-    if os.environ.get("BOXCTL_PROVISION") in ("retry", "existing"):
+    mode = os.environ.get("BOXCTL_PROVISION")
+    if mode in ("retry", "existing", "manual"):
         run.note("Check the existing installation before repairing it")
         issues = {row.name for row in doctor.inspect(profile) if row.required and row.status != "OK"}
+        if mode == "manual":
+            for name, method in profile.tools.items():
+                if method == "image" and name in issues:
+                    run.note(f"FAILED {name} (image prerequisite)")
+                    raise Failure("Check the tools supplied by the box template")
         if not issues:
             run.note("Existing installation passed all checks")
             return
