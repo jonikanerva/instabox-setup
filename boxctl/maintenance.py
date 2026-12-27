@@ -11,12 +11,13 @@ import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import core, doctor, storage, terminal
+from . import core, doctor, prompt, storage, terminal
 from .core import Failure
 
 STAGES = {
     "Swap": "Checking swap for the 1 GiB default",
     "Build defaults": "Setting Cargo and pnpm defaults",
+    "Shell prompt": "Setting the Bash prompt",
     "Debian packages": "Updating Debian packages",
     "Link boxctl": "Linking boxctl",
     "Agent roles and skills": "Setting up agent roles and skills",
@@ -386,6 +387,8 @@ def apply(run, profile):
         run.step("Swap", storage.configure_swap)
     if issues is None or "Build defaults" in issues:
         run.step("Build defaults", storage.configure_builds)
+    if issues is None or "Shell prompt" in issues:
+        run.step("Shell prompt", prompt.configure)
     if issues is None or issues.intersection(profile.packages) or "dpkg" in issues:
         run.step("Debian packages", apt, profile)
     if issues is None or issues.intersection({"boxctl PATH", "link .local/bin/boxctl"}):

@@ -231,6 +231,32 @@ boxctl doctor --json
   `update`. The per-user lock is in `~/.local/state/boxctl`.
   Schedule updates yourself. There is no automatic rollback.
 
+### Shell prompt
+
+Setup and update add one line to `~/.bashrc`. The line loads
+[shell/prompt.bash](shell/prompt.bash) in interactive Bash sessions. The
+login shell does not change. A linked `~/.bashrc` is left alone. Open a new
+shell to see the prompt:
+
+```text
+joni on box-2 in ~/app at main ✱ ✭ 1↑2↓
+$
+```
+
+| Symbol | Meaning |
+| --- | --- |
+| `✱` | Untracked files |
+| `✈` | Added files |
+| `✭` | Modified files |
+| `➦` | Renamed files |
+| `✗` | Deleted files |
+| `✂` | Merge conflicts |
+| `1↑2↓` | One commit to push and two commits to pull |
+
+The prompt uses the last fetched Git refs. The prompt never contacts a
+remote. To use your own prompt, set `PS1` after the boxctl line in
+`~/.bashrc`. Keep the boxctl line, because `update` adds a missing line again.
+
 ### Storage defaults
 
 - On a stock box, setup and update replace the active 4 GiB InstaBox
@@ -292,6 +318,7 @@ maintenance step needs attention, and 2 indicates a usage or operational error.
 
 ```sh
 bash -n bootstrap.sh
+bash -n shell/prompt.bash
 python3 -B -m unittest discover -s tests -v
 bin/boxctl --help
 bin/boxctl create example --dry-run

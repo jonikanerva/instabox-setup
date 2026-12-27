@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from . import core, storage, terminal
+from . import core, prompt, storage, terminal
 
 
 @dataclass
@@ -155,6 +155,8 @@ def inspect(profile):
         rows.append(Check("Swap", "OUTDATED", "4 GiB stock swap. Run boxctl update"))
     if any(storage.missing_defaults()):
         rows.append(Check("Build defaults", "MISSING", "run boxctl update"))
+    if prompt.missing():
+        rows.append(Check("Shell prompt", "MISSING", "run boxctl update"))
     rows.extend(packages(profile))
     with ThreadPoolExecutor(max_workers=4) as pool:
         rows.extend(pool.map(tool_check, profile.tools))
