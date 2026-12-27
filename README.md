@@ -6,7 +6,7 @@ over SSH and manages the remote runtime. Every machine gets its own T3 home.
 
 | Where | Command | Result |
 | --- | --- | --- |
-| Mac | `boxctl create box-2` | Create or repair the box and verify its SSH alias |
+| Mac | `boxctl create box-2` | Create a box or configure an existing one and verify SSH |
 | Linux box | `boxctl update` | Install missing tools, update the system and check local health |
 | Linux box | `boxctl clean` | Review and remove generated build files across projects |
 | Linux box | `boxctl doctor` | Check installation and sign-ins, then show how to finish setup |
@@ -59,7 +59,7 @@ terminal open until the SSH check finishes.
 InstaBox allocates the template disk first. The controller grows a smaller
 `/data` disk to **30 GiB** by machine ID and verifies the result. Run
 `boxctl create box-2` again on the Mac to apply this minimum to a managed
-box. Larger disks stay unchanged. For paused or legacy boxes, setup runs
+box. Larger disks stay unchanged. For paused, manual or legacy boxes, setup runs
 before the resize so the machine is awake and its checkout has been checked.
 Boxctl never requests a restart or shrink. If online growth fails, check
 the machine and quota before retrying. `boxctl update` on Linux cannot
@@ -71,6 +71,37 @@ the box, starts or reuses the server and forwards ports. The same alias
 works in a terminal with `ssh box-2`. No T3 Connect subscription, public
 T3 port or Tailscale setup is required. Leave the separate InstaBox T3
 integration off to avoid a second environment on the same machine.
+
+### Use a box you set up by hand
+
+Keep the original machine and run the same command on the Mac. For a box
+named `box-1`, run
+
+```sh
+boxctl create box-1 --dry-run
+boxctl create box-1
+ssh box-1
+```
+
+The preview is offline. The real command looks up the name. Check it
+carefully because a missing name creates a new billable machine.
+For an untagged `agent-browser` or `universal` box, review the machine ID
+and any disk growth, then type `yes` in the terminal. Declining, pressing
+Enter or running without a terminal stops before remote setup.
+
+Boxctl checks for Debian 13 amd64, Python 3.11+, Git and passwordless sudo.
+It clones `~/instabox-setup` if absent or fast-forwards a clean `main`
+checkout. It checks the template tools, repairs missing or broken components
+and sets up the same SSH alias and certificate renewal as on a new box.
+Repairs can upgrade Debian packages and apply the [storage defaults](#storage-defaults).
+Projects, T3 history, sign-ins, CPU and memory stay in place. If the Mac
+already has a hand-written `Host box-1` entry, move it to a different alias
+before setup. Boxctl leaves it alone.
+
+After Linux setup succeeds, the Mac remembers the machine ID, name and
+template under `~/.local/state/boxctl`. Rerun `boxctl create box-1` to
+finish an interrupted resize or SSH setup, or to repair the box later.
+A different Mac or a replacement machine needs its own confirmation.
 
 ### Finish setup on the box
 
@@ -128,7 +159,7 @@ environment variable first. Boxctl never distributes keys to new machines.
 
 ### What creation changes
 
-- **On the box** — [bootstrap.sh](bootstrap.sh) checks for inherited T3
+- **On a new box** — [bootstrap.sh](bootstrap.sh) checks for inherited T3
   state and common sign-in files. It clones the published setup revision,
   runs `boxctl update` and checks for inherited state again. It adds
   `~/.local/bin` to the login PATH in `~/.profile` if needed. Creation
@@ -163,10 +194,11 @@ after a stop.
 
 Run `boxctl create box-2` again on the Mac. Only a confirmed missing name
 starts a new billable machine. A lookup error stops the command. The
-controller checks the template and the boxctl metadata tag before it uses
-the existing machine ID. It refuses unrelated machines and setups in progress.
-The first release did not set a tag. For those machines, a failed boxctl
-update in the setup log and a clean setup checkout are both required.
+controller checks the template and boxctl metadata before using an existing
+machine ID. It refuses unknown boxctl tags, unsupported templates and
+setups in progress. An untagged box with a failed setup must have both the
+first release's boxctl failure message and a clean setup checkout. Other
+untagged boxes follow the [manual setup flow](#use-a-box-you-set-up-by-hand).
 
 On a retry, boxctl fast-forwards the clean checkout, checks local health,
 repairs missing or broken components, then verifies SSH again. It preserves
@@ -197,8 +229,9 @@ See [T3 desktop-managed SSH](https://t3.codes/docs/remote-access),
 ## Maintain a Linux box
 
 Use the normal development user. New machines already have both checkouts.
-To adopt an existing machine, clone this repository into `~/instabox-setup`
-first and run `~/instabox-setup/bin/boxctl update`. Keep `~/.local/bin` in
+For Linux-only maintenance on a manual box, clone this repository into
+`~/instabox-setup` first and run `~/instabox-setup/bin/boxctl update`.
+Only `create` on the Mac configures SSH. Keep `~/.local/bin` in
 the login PATH. The template must supply Bash, Node.js, npm, the InstaBox
 CLI, the GitHub CLI and Docker APT sources, and passwordless sudo.
 

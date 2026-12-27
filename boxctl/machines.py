@@ -5,6 +5,7 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 
 from . import core, maintenance, ssh
 from .core import Failure
@@ -129,6 +130,8 @@ def setup(run, name, machine, revision, mode):
             action, _, body = line.partition(" ")
             if line == "Box setup complete":
                 complete = True
+            elif line == "FAILED Guest prerequisites":
+                failed.append("guest checks (requires Debian 13 amd64, Python 3.11+, Git and sudo -n)")
             elif line in progress:
                 run.note(line)
             elif action == "Run" and body in commands:
@@ -171,7 +174,7 @@ def retry_mode(name, data):
         data.get("name") != name
         or not isinstance(meta, dict)
         or not isinstance(template, dict)
-        or template.get("id") != "universal"
+        or template.get("id") not in ("universal", "agent-browser")
     ):
         raise Failure(f"{name} does not match a boxctl web box. Left unchanged.")
     status = meta.get("setupStatus")
@@ -181,12 +184,16 @@ def retry_mode(name, data):
         "suspended",
     ):
         raise Failure(f"{name} is not ready for setup. Check instabox get {name}.")
-    if meta.get("boxctl") == MARKER:
+    if "boxctl" not in meta and status in (None, "succeeded"):
+        return "manual"
+    # Only universal boxes were ever created by boxctl.
+    if template["id"] == "universal" and meta.get("boxctl") == MARKER:
         return "retry"
     # The first release did not tag machines. Require its failure text AND the original checkout.
     log = meta.get("setupLog")
     if (
-        "boxctl" not in meta
+        template["id"] == "universal"
+        and "boxctl" not in meta
         and status == "failed"
         and isinstance(log, str)
         and "Fix the reported problems and rerun boxctl update" in log.splitlines()
@@ -195,21 +202,47 @@ def retry_mode(name, data):
     raise Failure(f"{name} is not identified as a boxctl installation. Left unchanged.")
 
 
+def disk_size(machine, info):
+    spec = info.get("spec") if info else None
+    value = spec.get("persistentDiskGiB") if isinstance(spec, dict) else None
+    if type(value) is not int or value <= 0 or machine_id(info) != machine:
+        raise Failure("Cannot verify the persistent disk size")
+    return value
+
+
+def confirm_manual(run, name, machine, data):
+    """Remember consent on this controller only, bound to this machine and alias."""
+    size = disk_size(machine, data)
+    template = data["template"]["id"]
+    receipt = core.STATE / f"{machine}.managed"
+    expected = f"{MARKER} {name} {template}\n"
+    if receipt.is_symlink() or (receipt.exists() and not receipt.is_file()):
+        raise Failure("Unexpected boxctl approval file. Left unchanged.")
+    if receipt.is_file() and receipt.read_bytes() == expected.encode():
+        return None
+    if not sys.stdin.isatty():
+        raise Failure(f"Run boxctl create {name} in a terminal to confirm managing this existing box.")
+    run.note(f"Repair tools and packages on {name} ({template}) and configure SSH on this Mac.")
+    run.note("Keep projects, T3 history, sign-ins, CPU and memory. Reduce stock 4 GiB swap to 1 GiB.")
+    if size < DISK_GIB:
+        run.note(f"Grow /data from {size} to {DISK_GIB} GiB (may incur charges).", color="yellow")
+    try:
+        answer = input(f"Manage existing box {name} ({machine}) with boxctl? [y/N] ")
+    except (EOFError, KeyboardInterrupt):
+        answer = ""
+    if answer.strip().lower() not in ("y", "yes"):
+        raise Failure(f"Management of {name} declined. Left unchanged.")
+    return receipt, expected
+
+
 def ensure_disk(run, name, machine, data):
     """The API allocates the template disk first. Never request a shrink or restart."""
-    def size(info):
-        spec = info.get("spec") if info else None
-        value = spec.get("persistentDiskGiB") if isinstance(spec, dict) else None
-        if type(value) is not int or value <= 0 or machine_id(info) != machine:
-            raise Failure("Cannot verify the persistent disk size")
-        return value
-
     try:
-        if size(data) >= DISK_GIB:
+        if disk_size(machine, data) >= DISK_GIB:
             return
         run.note(f"Growing /data to {DISK_GIB} GiB")
         cloud("resize", machine, "--disk", str(DISK_GIB))
-        if size(cloud("get", machine)) < DISK_GIB:
+        if disk_size(machine, cloud("get", machine)) < DISK_GIB:
             raise Failure("Disk growth was not confirmed")
     except Failure as exc:
         raise Failure(
@@ -251,6 +284,8 @@ def create(name, run):
             dry=run.dry,
         )
         if run.dry:
+            run.note("For a manual universal or agent-browser box, confirm once on this Mac before setup")
+            run.note("Check compatibility and repair in place, keeping projects, T3 history and sign-ins")
             run.note(f"Grow a smaller /data disk to {DISK_GIB} GiB without restarting (may incur charges)")
             cloud("resize", name, "--disk", str(DISK_GIB), dry=True)
             run.note("Run bootstrap.sh on the selected machine with instabox exec --stream")
@@ -262,11 +297,14 @@ def create(name, run):
     else:
         run.note(f"Found {name}. Checking the existing machine")
     machine = machine_id(data)
-    # Exec wakes paused boxes. Legacy installations must pass the checkout guard first.
-    deferred = mode == "existing" or data.get("state") in ("paused", "suspended")
+    approval = confirm_manual(run, name, machine, data) if mode == "manual" else None
+    # Unmarked boxes must pass guest checks before any billable disk change.
+    deferred = mode in ("existing", "manual") or data.get("state") in ("paused", "suspended")
     if not deferred:
         ensure_disk(run, name, machine, data)
     setup(run, name, machine, revision, mode)
+    if approval:
+        ssh.write_private(*approval)
     if deferred:
         ensure_disk(run, name, machine, cloud("get", machine))
     try:
@@ -281,4 +319,4 @@ def create(name, run):
     run.note(f"Installation and SSH checks passed for {name}.", color="green")
     print(f"In T3 Code, choose Settings > Environments > Add environment > SSH and enter {name}.")
     print(f"Next, run ssh {name} on the Mac, then boxctl doctor on the box.")
-    print("Sign in to GitHub, Railway, Neon and at least one agent on the box.")
+    print("Sign in to GitHub, Railway, Neon and at least one agent if needed.")

@@ -15,7 +15,7 @@ def parser():
     )
     root = cli.add_subparsers(dest="action", required=True)
     for action, description in (
-        ("create", "controller: create or repair a web machine and set up SSH (may incur charges)"),
+        ("create", "controller: create, manage or repair a web machine and set up SSH (may incur charges)"),
         ("update", "box: install missing tools, update the machine and check the result"),
         ("clean", "box: review and remove ignored Rust builds and web caches across projects"),
         ("doctor", "box: check installation and sign-ins for services and agents"),
