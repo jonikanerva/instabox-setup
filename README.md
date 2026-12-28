@@ -42,8 +42,8 @@ Local edits, unexpected origins and divergent histories stop the operation.
 
 ## Create a box and open it in T3 Code
 
-Use a paid InstaBox plan that supports the `universal` template, 2 vCPUs,
-4 GiB of memory, a 30 GiB data disk and a 10-minute idle timeout.
+Use a paid InstaBox plan that supports the `universal` template, 4 vCPUs,
+8 GiB of memory, a 50 GiB data disk and a 10-minute idle timeout.
 Creation and disk growth can incur [charges](https://instabox.sh/docs/account/pricing#disk).
 Check the workspace's allocated space with `instabox usage` on the Mac.
 
@@ -57,7 +57,7 @@ bootstrap script through `instabox exec` on the selected machine. Keep the
 terminal open until the SSH check finishes.
 
 InstaBox allocates the template disk first. The controller grows a smaller
-`/data` disk to **30 GiB** by machine ID and verifies the result. Run
+`/data` disk to **50 GiB** by machine ID and verifies the result. Run
 `boxctl create box-2` again on the Mac to apply this minimum to a managed
 box. Larger disks stay unchanged. For paused, manual or legacy boxes, setup runs
 before the resize so the machine is awake and its checkout has been checked.
@@ -362,4 +362,4 @@ and simulated external operations. In an authorized live trial, create two
 boxes from a Mac and check that their T3 environment IDs differ and survive
 maintenance, idle pause and restart. Test renewal after certificate expiry,
 idle billing with T3 connected and disconnected, a representative build,
-and headless browser tests within 4 GiB. Remove trial boxes when finished.
+and headless browser tests within 8 GiB. Remove trial boxes when finished.
