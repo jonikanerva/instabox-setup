@@ -11,7 +11,9 @@ from . import core, maintenance, ssh
 from .core import Failure
 
 MARKER = "web-v1"
-DISK_GIB = 30
+DISK_GIB = 50
+VCPUS = 4
+MEMORY_MIB = 8192
 
 
 def validate(name):
@@ -273,9 +275,9 @@ def create(name, run):
             "--meta",
             f"boxctl={MARKER}",
             "--vcpus",
-            "2",
+            str(VCPUS),
             "--mem-mib",
-            "4096",
+            str(MEMORY_MIB),
             "--auto-suspend",
             "10m",
             "--no-vault",

@@ -47,7 +47,7 @@ class MachineTests(unittest.TestCase):
             None,
             {"id": "m_fresh", "name": "box-2", "spec": {"persistentDiskGiB": 20}},
             {},
-            {"id": "m_fresh", "spec": {"persistentDiskGiB": 30}},
+            {"id": "m_fresh", "spec": {"persistentDiskGiB": 50}},
             {"id": "m_fresh"},
         ]
         self.assertEqual(cli.main(["create", "box-2"]), 0)
@@ -55,7 +55,7 @@ class MachineTests(unittest.TestCase):
         self.preflight.assert_called_once_with("box-2")
         lookup, create, resize, confirm, config = cloud.call_args_list
         self.assertEqual(lookup.args, ("get", "box-2"))
-        self.assertEqual(resize.args, ("resize", "m_fresh", "--disk", "30"))
+        self.assertEqual(resize.args, ("resize", "m_fresh", "--disk", "50"))
         self.assertEqual(confirm.args, ("get", "m_fresh"))
         self.assertEqual(config.args, ("ssh-config", "m_fresh"))
         self.configure.assert_called_once_with("box-2", "m_fresh", {"id": "m_fresh"})
@@ -70,9 +70,9 @@ class MachineTests(unittest.TestCase):
                 "--meta",
                 "boxctl=web-v1",
                 "--vcpus",
-                "2",
+                "4",
                 "--mem-mib",
-                "4096",
+                "8192",
                 "--auto-suspend",
                 "10m",
                 "--no-vault",
@@ -114,7 +114,7 @@ class MachineTests(unittest.TestCase):
             "id": "m_existing",
             "name": "box-2",
             "state": "running",
-            "spec": {"persistentDiskGiB": 30},
+            "spec": {"persistentDiskGiB": 50},
             "template": {"id": "universal"},
             "metadata": {"boxctl": "web-v1", "setupStatus": status},
         }
@@ -129,7 +129,7 @@ class MachineTests(unittest.TestCase):
     @patch("boxctl.machines.cloud")
     def test_confirm_manual_once_then_repair_by_id_and_reinstall_ssh(self, cloud):
         small = self.manual()
-        grown = small | {"spec": small["spec"] | {"persistentDiskGiB": 30}}
+        grown = small | {"spec": small["spec"] | {"persistentDiskGiB": 50}}
         entry = {"id": "m_existing"}
         cloud.side_effect = [small, small, {}, grown, entry, grown, grown, entry]
         stream = self.stream()
@@ -141,13 +141,13 @@ class MachineTests(unittest.TestCase):
             ask.assert_called_once()
             self.assertIn("box-2", ask.call_args.args[0])
             self.assertIn("m_existing", ask.call_args.args[0])
-            self.assertIn("Grow /data from 20 to 30 GiB (may incur charges)", self.out.getvalue())
+            self.assertIn("Grow /data from 20 to 50 GiB (may incur charges)", self.out.getvalue())
         with patch("sys.stdin.isatty", return_value=False):
             self.assertEqual(cli.main(["create", "box-2"]), 0, self.err.getvalue())
         self.assertEqual(
             [call.args for call in cloud.call_args_list],
             [
-                ("get", "box-2"), ("get", "m_existing"), ("resize", "m_existing", "--disk", "30"),
+                ("get", "box-2"), ("get", "m_existing"), ("resize", "m_existing", "--disk", "50"),
                 ("get", "m_existing"), ("ssh-config", "m_existing"),
                 ("get", "box-2"), ("get", "m_existing"), ("ssh-config", "m_existing"),
             ],
@@ -241,14 +241,14 @@ class MachineTests(unittest.TestCase):
     @patch("boxctl.machines.cloud")
     def test_repairs_grow_only_smaller_disks(self, cloud):
         self.stream()
-        for size in (20, 30, 80):
+        for size in (20, 30, 50, 80):
             with self.subTest(size=size):
                 cloud.reset_mock()
                 data = self.machine() | {"spec": {"persistentDiskGiB": size}}
-                cloud.side_effect = [data] + ([{}, self.machine()] if size < 30 else []) + [{}]
+                cloud.side_effect = [data] + ([{}, self.machine()] if size < 50 else []) + [{}]
                 self.assertEqual(cli.main(["create", "box-2"]), 0, self.err.getvalue())
                 resize = [c.args for c in cloud.call_args_list if c.args[0] == "resize"]
-                expected = [("resize", "m_existing", "--disk", "30")] if size < 30 else []
+                expected = [("resize", "m_existing", "--disk", "50")] if size < 50 else []
                 self.assertEqual(resize, expected)
 
     @patch("boxctl.machines.cloud")
@@ -393,7 +393,7 @@ class MachineTests(unittest.TestCase):
     @patch("boxctl.machines.subprocess.run")
     def test_dry_run_has_no_side_effects(self, run):
         self.assertEqual(cli.main(["create", "box-2", "--dry-run"]), 0)
-        self.assertIn("instabox resize box-2 --disk 30", self.out.getvalue())
+        self.assertIn("instabox resize box-2 --disk 50", self.out.getvalue())
         self.assertIn("confirm once", self.out.getvalue())
         self.assertIn("agent-browser", self.out.getvalue())
         self.preflight.assert_not_called()
