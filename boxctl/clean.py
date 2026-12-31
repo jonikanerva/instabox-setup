@@ -1,9 +1,10 @@
-"""Find disposable build outputs in Git projects without running project code."""
+"""Find disposable build outputs, stale temporary files and tool caches without running project code."""
 
 import os
 import shutil
 import stat
 import sys
+import time
 from pathlib import Path
 
 from . import core, storage
@@ -18,10 +19,26 @@ WEB_CACHES = (
     "node_modules/.vitest-cache",
 )
 CACHE_TAG = b"Signature: 8a477f597d28d172789f06886806bc55"
+# Download and extraction caches that their tools rebuild on demand. Stores
+# that projects link into, toolchains and browser builds are not listed.
+TOOL_CACHES = (
+    ".npm/_cacache",
+    ".cache/pnpm",
+    ".cache/mise",
+    ".cache/pip",
+    ".cache/uv",
+    ".cargo/registry/src",
+)
+TMP = Path("/tmp")
+PROC = Path("/proc")
+TMP_DAYS = 3
+TMP_MIB = 1
+REPORT_MIB = 100
 
 
 def projects():
-    for root in (core.HOME, storage.DATA / "workspace"):
+    # T3 worktrees are full checkouts. Other hidden trees stay private.
+    for root in (core.HOME, storage.DATA / "workspace", core.HOME / ".t3/worktrees"):
         if root.is_symlink() or not root.is_dir():
             continue
         for directory, dirs, files in os.walk(root):
@@ -85,34 +102,171 @@ def measure(path):
     return size
 
 
+def usage(path):
+    """Allocated size of one file system, with the newest change time in it."""
+    root = path.lstat()
+    seen = {root.st_ino}
+    size, newest, plain = root.st_blocks * 512, max(root.st_mtime, root.st_ctime), True
+    for directory, dirs, files in os.walk(path, onerror=lambda error: None):
+        for name in dirs + files:
+            try:
+                info = (Path(directory) / name).lstat()
+            except OSError:
+                continue
+            if info.st_dev != root.st_dev:
+                if name in dirs:
+                    dirs.remove(name)
+                plain = False
+                continue
+            if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
+                plain = False
+            newest = max(newest, info.st_mtime, info.st_ctime)
+            if info.st_ino not in seen:
+                size += info.st_blocks * 512
+                seen.add(info.st_ino)
+    return size, newest, plain
+
+
+def busy():
+    """Paths that running processes hold open, map, run from or name in arguments."""
+    paths = set()
+    for process in PROC.iterdir():
+        if not process.name.isdigit():
+            continue
+        links = [process / "cwd", process / "exe"]
+        try:
+            links += (process / "fd").iterdir()
+        except OSError:
+            pass
+        for link in links:
+            try:
+                paths.add(os.readlink(link))
+            except OSError:
+                pass
+        try:
+            for line in (process / "maps").read_text(errors="replace").splitlines():
+                fields = line.split(None, 5)
+                if len(fields) == 6:
+                    paths.add(fields[5])
+            for word in (process / "cmdline").read_bytes().split(b"\0"):
+                paths.update(part for part in os.fsdecode(word).split("=") if part.startswith("/"))
+        except OSError:
+            pass
+    return paths
+
+
+def stale(path, used):
+    """Size of an owned temporary file or tree that is old, idle and plain.
+
+    Small items stay: they free no memory and are often lock or PID files.
+    """
+    try:
+        info = path.lstat()
+    except OSError:
+        return None
+    if (
+        path.name.startswith(".")
+        or info.st_uid != os.geteuid()
+        or not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode))
+        or path.is_mount()
+        or any(item == str(path) or item.startswith(f"{path}/") for item in used)
+    ):
+        return None
+    # Sockets and pipes mark a live service. Changes inside count as activity.
+    size, newest, plain = usage(path)
+    if not plain or size < TMP_MIB * 2**20 or newest > time.time() - TMP_DAYS * 86400:
+        return None
+    return size
+
+
+def temporary():
+    if TMP.is_symlink() or not TMP.is_dir():
+        return
+    used = busy()
+    for path in sorted(TMP.iterdir()):
+        size = stale(path, used)
+        if size is not None:
+            yield path, path.lstat(), size
+
+
+def tool_caches():
+    for name in TOOL_CACHES:
+        path = core.HOME / name
+        if path.is_symlink() or not path.is_dir() or path.resolve() != path or path.is_mount():
+            continue
+        info = path.lstat()
+        if info.st_uid == os.geteuid():
+            yield path, info, usage(path)[0]
+
+
+def hidden():
+    """Large private tool state to review by hand. Never removed here."""
+    rows = []
+    for path in core.HOME.iterdir():
+        if path.name.startswith(".") and path.is_dir() and not path.is_symlink() and not path.is_mount():
+            size = usage(path)[0]
+            if size >= REPORT_MIB * 2**20:
+                rows.append((size, path))
+    return sorted(rows, reverse=True)
+
+
+def remove(path, info, what):
+    # A concurrent installer could replace node_modules between projects.
+    parent = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        current = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
+        if not os.path.samestat(info, current) or current.st_mtime_ns != info.st_mtime_ns:
+            raise Failure(f"{what} replaced. Review boxctl clean --dry-run again.")
+        if stat.S_ISDIR(current.st_mode):
+            shutil.rmtree(path.name, dir_fd=parent)
+        else:
+            os.unlink(path.name, dir_fd=parent)
+    finally:
+        os.close(parent)
+
+
+def show(title, rows):
+    if rows:
+        print(f"{title}:")
+    for path, size in rows:
+        print(f"  {size / 2**20:8.1f} MiB  {ascii(str(path))}")
+
+
 def clean(run, yes):
-    selected = []
-    total = 0
+    builds = []
     for project in projects():
         for path in candidates(project):
             if not ignored(project, path):
                 continue
             info = path.stat()
             size = measure(path)
-            if size is None:
-                continue
-            total += size
-            selected.append((project, path, info, size))
-            print(f"  {size / 2**20:8.1f} MiB  {ascii(str(path))}")
-    if not selected:
-        run.note("No ignored build outputs to clean")
+            if size is not None:
+                builds.append((project, path, info, size))
+    show("Build outputs", [(path, size) for _, path, _, size in builds])
+    temp = list(temporary())
+    show(f"Temporary files unchanged for {TMP_DAYS} days", [(path, size) for path, _, size in temp])
+    caches = list(tool_caches())
+    show("Tool caches", [(path, size) for path, _, size in caches])
+    show("Hidden directories to review by hand, never removed", [(path, size) for size, path in hidden()])
+    count = len(builds) + len(temp) + len(caches)
+    if not count:
+        run.note("No build outputs, temporary files or tool caches to clean")
         return
-    run.note(f"{len(selected)} build directories, about {total / 2**20:.1f} MiB")
+    total = sum(size for *_, size in builds + temp + caches)
+    run.note(
+        f"{len(builds)} build directories, {len(temp)} temporary items and "
+        f"{len(caches)} tool caches, about {total / 2**20:.1f} MiB"
+    )
     if run.dry:
         return
     if not yes:
         if not sys.stdin.isatty():
-            raise Failure("Review boxctl clean --dry-run, then use --yes to remove the listed outputs")
-        answer = input("Stop builds first. Remove these directories? [y/N] ")
+            raise Failure("Review boxctl clean --dry-run, then use --yes to remove the listed items")
+        answer = input("Stop builds, installs and agents first. Remove the listed items? [y/N] ")
         if answer.strip().lower() not in ("y", "yes"):
             run.note("Nothing removed")
             return
-    for project, path, info, size in selected:
+    for project, path, info, size in builds:
         if (
             path not in candidates(project)
             or not ignored(project, path)
@@ -121,14 +275,15 @@ def clean(run, yes):
             or measure(path) != size
         ):
             raise Failure("Build directories changed. Review boxctl clean --dry-run again.")
-    for _, path, info, _ in selected:
-        # A concurrent installer could replace node_modules between projects.
-        parent = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            current = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
-            if not os.path.samestat(info, current) or current.st_mtime_ns != info.st_mtime_ns:
-                raise Failure("Build directory replaced. Review boxctl clean --dry-run again.")
-            shutil.rmtree(path.name, dir_fd=parent)
-        finally:
-            os.close(parent)
-    run.note(f"Removed {len(selected)} build directories")
+    for _, path, info, _ in builds:
+        remove(path, info, "Build directory")
+    # Skip temporary files that a process picked up while the list was on screen.
+    used = busy()
+    removed = len(builds)
+    for path, info, _ in temp:
+        if stale(path, used) is not None:
+            remove(path, info, "Temporary item")
+            removed += 1
+    for path, info, _ in caches:
+        remove(path, info, "Tool cache")
+    run.note(f"Removed {removed + len(caches)} of {count} items")

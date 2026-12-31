@@ -17,6 +17,10 @@ class CleanTests(unittest.TestCase):
         home.mkdir()
         self.enterContext(patch.object(tempfile, "tempdir", str(data)))
         self.enterContext(patch.object(storage, "DATA", data))
+        self.tmp = data / "tmp"
+        self.tmp.mkdir()
+        self.enterContext(patch.object(clean, "TMP", self.tmp))
+        self.enterContext(patch.object(clean, "TMP_MIB", 0))
         self.enterContext(patch.object(core, "HOME", home))
         self.enterContext(patch.object(core, "STATE", home / ".state"))
         self.enterContext(patch.dict(os.environ, {
@@ -62,7 +66,7 @@ class CleanTests(unittest.TestCase):
         self.assertEqual(self.keep.read_text(), "installed")
         self.assertTrue(self.tag.exists())
         self.assertEqual(cli.main(["clean", "--yes"]), 0)
-        self.assertIn("No ignored build outputs", self.stdout.getvalue())
+        self.assertIn("No build outputs", self.stdout.getvalue())
 
     def test_no_implicit_consent(self):
         with patch("sys.stdin.isatty", return_value=False):
@@ -127,3 +131,82 @@ class CleanTests(unittest.TestCase):
             self.assertEqual(cli.main(["clean", "--yes"]), 2)
         self.assertTrue((elsewhere / ".vite").is_dir())
         self.assertTrue((self.web / "old/.vite/generated").is_file())
+
+    def later(self, days=4):
+        return patch("boxctl.clean.time.time", return_value=clean.time.time() + days * 86400)
+
+    def test_worktree_builds_are_found_under_t3(self):
+        tree = core.HOME / ".t3/worktrees/app/t3-1"
+        tree.parent.mkdir(parents=True)
+        self.git(self.app, "worktree", "add", "-b", "side", tree)
+        (tree / "Cargo.toml").touch()
+        (tree / ".gitignore").write_text("target/\n")
+        (tree / "target/debug").mkdir(parents=True)
+        (tree / "target/CACHEDIR.TAG").write_bytes(clean.CACHE_TAG)
+        self.assertEqual(cli.main(["clean", "--yes"]), 0)
+        self.assertFalse((tree / "target/debug").exists())
+        self.assertTrue((tree / "Cargo.toml").exists())
+
+    def test_temporary_files_need_age_owner_and_no_user(self):
+        old, held, pipe, hidden = (self.tmp / name for name in ("old", "held", "pipe", ".X11-unix"))
+        for folder in (old, held, pipe, hidden):
+            (folder / "sub").mkdir(parents=True)
+            (folder / "sub/file").write_text("data")
+        os.mkfifo(pipe / "sub/socket")
+        (self.tmp / "note.txt").write_text("data")
+        (self.tmp / "link").symlink_to(self.keep)
+        with patch("boxctl.clean.busy", return_value={f"{held}/sub/file"}):
+            self.assertEqual(cli.main(["clean", "--yes"]), 0)
+            self.assertTrue(old.exists())
+            with self.later():
+                self.assertEqual(cli.main(["clean", "--dry-run"]), 0)
+                self.assertTrue(old.exists())
+                with patch("boxctl.clean.os.geteuid", return_value=os.geteuid() + 1):
+                    self.assertEqual(cli.main(["clean", "--yes"]), 0)
+                with patch.object(clean, "TMP_MIB", 1):
+                    self.assertEqual(cli.main(["clean", "--yes"]), 0)
+                self.assertTrue(old.exists())
+                self.assertEqual(cli.main(["clean", "--yes"]), 0)
+        self.assertFalse(old.exists())
+        self.assertFalse((self.tmp / "note.txt").exists())
+        for path in (held, pipe, hidden, self.tmp / "link"):
+            self.assertTrue(os.path.lexists(path))
+        self.assertEqual(self.keep.read_text(), "installed")
+
+    def test_busy_reads_open_files_and_arguments(self):
+        proc = self.tmp / "proc"
+        (proc / "12/fd").mkdir(parents=True)
+        (proc / "12/fd/3").symlink_to("/tmp/open/log")
+        (proc / "12/cwd").symlink_to("/tmp/work")
+        (proc / "12/maps").write_text("7f00-7f01 r-xp 00000000 00:1f 9  /tmp/lib/x.so\n7f02-7f03 rw-p 0 00:00 0\n")
+        (proc / "12/cmdline").write_bytes(b"tool\0--dir=/tmp/profile\0")
+        (proc / "self").mkdir()
+        with patch.object(clean, "PROC", proc):
+            self.assertEqual(
+                clean.busy(), {"/tmp/open/log", "/tmp/work", "/tmp/lib/x.so", "/tmp/profile"},
+            )
+
+    def test_temporary_item_claimed_after_review_is_kept(self):
+        old = self.tmp / "old"
+        old.mkdir()
+        with self.later(), patch("boxctl.clean.busy", side_effect=[set(), {str(old)}]):
+            self.assertEqual(cli.main(["clean", "--yes"]), 0)
+        self.assertTrue(old.exists())
+
+    def test_tool_caches_are_removed_and_hidden_state_is_only_reported(self):
+        cache = core.HOME / ".npm/_cacache"
+        state = core.HOME / ".agent/sessions"
+        store = core.HOME / ".local/share/pnpm/store"
+        for folder in (cache, state, store):
+            folder.mkdir(parents=True)
+            (folder / "blob").write_bytes(b"x" * 8192)
+        linked = core.HOME / ".cache/pnpm"
+        linked.parent.mkdir()
+        linked.symlink_to(state)
+        with patch.object(clean, "REPORT_MIB", 0):
+            self.assertEqual(cli.main(["clean", "--yes"]), 0)
+        self.assertFalse(cache.exists())
+        self.assertTrue((core.HOME / ".npm").is_dir())
+        self.assertTrue((state / "blob").exists())
+        self.assertTrue((store / "blob").exists())
+        self.assertIn(str(core.HOME / ".agent"), self.stdout.getvalue())

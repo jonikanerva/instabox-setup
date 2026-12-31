@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from . import core, prompt, storage, terminal
+from . import clean, core, prompt, storage, terminal
 
 
 @dataclass
@@ -145,12 +145,23 @@ def disk_check(path):
     return Check(f"disk {path}", status, detail, required=status != "WARN")
 
 
+def temp_check(path):
+    """A full memory-backed /tmp fails builds while the disks still have room."""
+    usage = shutil.disk_usage(path)
+    share = usage.used * 100 // max(usage.total, 1)
+    if share < 80:
+        return Check(f"disk {path}", "OK", f"{share}% used")
+    return Check(f"disk {path}", "WARN", f"{share}% used. Run boxctl clean --dry-run", required=False)
+
+
 def inspect(profile):
     if not core.supported():
         return [Check("platform", "BROKEN", " ".join(core.host()) + " (requires Debian 13 amd64)")]
     rows = [Check("platform", "OK", " ".join(core.host()))]
     for path in dict.fromkeys([Path("/"), Path("/data") if Path("/data").is_dir() else core.HOME]):
         rows.append(disk_check(path))
+    if clean.TMP.is_mount():
+        rows.append(temp_check(clean.TMP))
     if storage.stock_swap():
         rows.append(Check("Swap", "OUTDATED", "4 GiB stock swap. Run boxctl update"))
     if any(storage.missing_defaults()):

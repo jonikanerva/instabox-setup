@@ -17,7 +17,7 @@ def parser():
     for action, description in (
         ("create", "controller: create, manage or repair a web machine and set up SSH (may incur charges)"),
         ("update", "box: install missing tools, update the machine and check the result"),
-        ("clean", "box: review and remove ignored Rust builds and web caches across projects"),
+        ("clean", "box: review and remove build outputs, stale temporary files and tool caches"),
         ("doctor", "box: check installation and sign-ins for services and agents"),
         ("login", "box: sign in to one service or agent in this terminal"),
     ):
@@ -28,8 +28,8 @@ def parser():
             sub.add_argument("provider", choices=auth.LOGIN_NAMES.values())
         elif action == "clean":
             group = sub.add_mutually_exclusive_group()
-            group.add_argument("--dry-run", action="store_true", help="list outputs without changing files")
-            group.add_argument("--yes", action="store_true", help="remove outputs without prompting")
+            group.add_argument("--dry-run", action="store_true", help="list items without changing files")
+            group.add_argument("--yes", action="store_true", help="remove listed items without prompting")
         elif action == "doctor":
             sub.add_argument("--json", action="store_true", help="print a machine-readable report")
         else:
