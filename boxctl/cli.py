@@ -17,7 +17,7 @@ def parser():
     for action, description in (
         ("create", "controller: create, manage or repair a web machine and set up SSH (may incur charges)"),
         ("update", "box: install missing tools, update the machine and check the result"),
-        ("clean", "box: review and remove build outputs, stale temporary files and tool caches"),
+        ("clean", "box: review and remove build outputs, stale files, caches and merged branches"),
         ("doctor", "box: check installation and sign-ins for services and agents"),
         ("login", "box: sign in to one service or agent in this terminal"),
     ):
