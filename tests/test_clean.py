@@ -21,6 +21,9 @@ class CleanTests(unittest.TestCase):
         self.tmp.mkdir()
         self.enterContext(patch.object(clean, "TMP", self.tmp))
         self.enterContext(patch.object(clean, "TMP_MIB", 0))
+        self.proc = data / "proc"
+        self.proc.mkdir()
+        self.enterContext(patch.object(clean, "PROC", self.proc))
         self.enterContext(patch.object(core, "HOME", home))
         self.enterContext(patch.object(core, "STATE", home / ".state"))
         self.enterContext(patch.dict(os.environ, {
@@ -169,6 +172,10 @@ class CleanTests(unittest.TestCase):
                 self.assertEqual(cli.main(["clean", "--yes"]), 0)
         self.assertFalse(old.exists())
         self.assertFalse((self.tmp / "note.txt").exists())
+        (self.tmp / "unknown").mkdir()
+        with self.later(), patch.object(clean, "PROC", self.proc / "missing"):
+            self.assertEqual(cli.main(["clean", "--yes"]), 0)
+        self.assertTrue((self.tmp / "unknown").exists())
         for path in (held, pipe, hidden, self.tmp / "link"):
             self.assertTrue(os.path.lexists(path))
         self.assertEqual(self.keep.read_text(), "installed")

@@ -180,7 +180,8 @@ def stale(path, used):
 
 
 def temporary():
-    if TMP.is_symlink() or not TMP.is_dir():
+    # Without a process table nothing shows which files are in use.
+    if TMP.is_symlink() or not TMP.is_dir() or not PROC.is_dir():
         return
     used = busy()
     for path in sorted(TMP.iterdir()):
