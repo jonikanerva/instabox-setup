@@ -175,6 +175,10 @@ class StorageTests(unittest.TestCase):
                 row = doctor.disk_check(path)
                 self.assertEqual(row.status, status)
                 self.assertEqual(row.required, status != "WARN")
+        for used, status in ((79, "OK"), (80, "WARN"), (100, "WARN")):
+            usage.return_value.used, usage.return_value.total = used, 100
+            row = doctor.temp_check(Path("/tmp"))
+            self.assertEqual((row.status, row.required), (status, status != "WARN"))
         usage.return_value.free = 5 * storage.GIB
         warning = doctor.disk_check(self.data)
         profile = core.profile("web")

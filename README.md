@@ -8,7 +8,7 @@ over SSH and manages the remote runtime. Every machine gets its own T3 home.
 | --- | --- | --- |
 | Mac | `boxctl create box-2` | Create a box or configure an existing one and verify SSH |
 | Linux box | `boxctl update` | Install missing tools, update the system and check local health |
-| Linux box | `boxctl clean` | Review and remove generated build files across projects |
+| Linux box | `boxctl clean` | Review and remove build outputs, stale temporary files and tool caches |
 | Linux box | `boxctl doctor` | Check installation and sign-ins, then show how to finish setup |
 | Linux box | `boxctl login <name>` | Sign in to one service or agent and verify the session |
 
@@ -306,30 +306,46 @@ remote. To use your own prompt, set `PS1` after the boxctl line in
   configuration files and links take precedence, including `~/.cargo/config`.
   Projects still choose their tool versions. Set `CARGO_INCREMENTAL=1`
   for a build that needs incremental compilation.
-- `boxctl doctor` warns below 8 GiB free on `/data` or 2 GiB on `/`.
-  A `WARN` is advisory in text and JSON. Below 1 GiB free on either disk
-  the check fails. The controller and `update` never clean projects automatically.
+- `boxctl doctor` warns below 8 GiB free on `/data` or 2 GiB on `/`, and
+  when `/tmp` is 80% full. A `WARN` is advisory in text and JSON. Below
+  1 GiB free on either disk the check fails. The controller and `update`
+  never clean projects automatically.
 
-### Clean build outputs
+### Clean build outputs, temporary files and caches
 
-Stop builds and development servers before cleanup. Preview the paths and
-estimated sizes, then confirm removal in the terminal.
+Stop builds, installs, development servers and agents before cleanup.
+Preview the paths and estimated sizes, then confirm removal in the terminal.
 
 ```sh
 boxctl clean --dry-run
 boxctl clean
 ```
 
-For unattended cleanup use `boxctl clean --yes`. This scans Git projects
-under your home and `/data/workspace`, including nested packages. Only
-Git-ignored directories without tracked files qualify. Cargo projects need
-a cache tag in `target` and only `target/debug` and `target/release` are
-removed. Web projects can clear `.next/cache`, `.turbo/cache`,
-`.parcel-cache`, and the `.cache`, `.vite` and `.vitest-cache` directories
-inside `node_modules`. The command skips linked output directories, hidden
-project trees and nested checkouts inside outputs. It preserves installed
-dependencies, shared stores and toolchains. Removal is permanent. Rebuild
-or run the project's tests to regenerate outputs.
+For unattended cleanup use `boxctl clean --yes`. The command lists four
+groups and removes the first three. Removal is permanent.
+
+- **Build outputs.** This scans Git projects under your home,
+  `/data/workspace` and the T3 worktrees in `~/.t3/worktrees`, including
+  nested packages. Only Git-ignored directories without tracked files
+  qualify. Cargo projects need a cache tag in `target` and only
+  `target/debug` and `target/release` are removed. Web projects can clear
+  `.next/cache`, `.turbo/cache`, `.parcel-cache`, and the `.cache`, `.vite`
+  and `.vitest-cache` directories inside `node_modules`. The command skips
+  linked output directories, other hidden project trees and nested checkouts
+  inside outputs. Rebuild or run the project's tests to regenerate outputs.
+- **Temporary files.** `/tmp` is kept in memory and only empties on a
+  restart, which a suspended box rarely gets. The command removes your own
+  files and directories at the top of `/tmp` of 1 MiB or more when nothing
+  inside changed for 3 days. It keeps hidden entries, links, trees with
+  sockets or pipes, and anything a running process has open, runs from or
+  names in its arguments.
+- **Tool caches.** The npm, pnpm metadata, mise, pip and uv download caches
+  and Cargo's extracted registry sources. The tools fetch or unpack them
+  again on demand. Installed dependencies, the shared pnpm store, toolchains
+  and Playwright browsers stay in place.
+- **Hidden directories.** Directories in your home that start with a dot
+  and hold 100 MiB or more are listed for review by hand and never removed.
+  They hold sign-ins, agent history and installed tools.
 
 ### Health and sign-ins
 
