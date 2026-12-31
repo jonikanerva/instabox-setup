@@ -6,6 +6,13 @@ project toolchain pins in the project repositories.
 
 Use feature branches and English repository artifacts. Run the Development
 checks from README.md and inspect the full diff before committing.
+
+Merge a pull request only when asked. The merge gate is the Development
+checks passing on a Linux box and on the owner's Mac, which agents reach as
+a linked T3 environment. Merge as soon as both pass. GitHub CI runs the
+same checks and serves as a later check on `main`, so do not wait for it.
+If the Mac is unreachable, say so and wait for the macOS check on GitHub.
+
 Use isolated homes and temporary Git repositories in tests. Use dry runs
 for cloud operations unless a live trial is authorized. Never test against
 a user's credentials or modify a running T3 environment during checks.
