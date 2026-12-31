@@ -8,7 +8,7 @@ over SSH and manages the remote runtime. Every machine gets its own T3 home.
 | --- | --- | --- |
 | Mac | `boxctl create box-2` | Create a box or configure an existing one and verify SSH |
 | Linux box | `boxctl update` | Install missing tools, update the system and check local health |
-| Linux box | `boxctl clean` | Review and remove build outputs, stale temporary files and tool caches |
+| Linux box | `boxctl clean` | Review and remove build outputs, stale files, caches and merged branches |
 | Linux box | `boxctl doctor` | Check installation and sign-ins, then show how to finish setup |
 | Linux box | `boxctl login <name>` | Sign in to one service or agent and verify the session |
 
@@ -321,8 +321,8 @@ boxctl clean --dry-run
 boxctl clean
 ```
 
-For unattended cleanup use `boxctl clean --yes`. The command lists four
-groups and removes the first three. Removal is permanent.
+For unattended cleanup use `boxctl clean --yes`. The command lists five
+groups and removes the first four. Removal is permanent.
 
 - **Build outputs.** This scans Git projects under your home,
   `/data/workspace` and the T3 worktrees in `~/.t3/worktrees`, including
@@ -343,6 +343,18 @@ groups and removes the first three. Removal is permanent.
   and Cargo's extracted registry sources. The tools fetch or unpack them
   again on demand. Installed dependencies, the shared pnpm store, toolchains
   and Playwright browsers stay in place.
+- **Merged branches and worktrees.** This checks the Git repositories
+  directly under your home and `/data/workspace` that have an `origin`.
+  A branch counts as merged when the fetched default branch, such as
+  `origin/main`, contains its last commit. Squashed or rebased merges do
+  not count, and work that is not merged is never removed. The command
+  deletes merged local branches and merged branches on `origin`, which it
+  reads with `git ls-remote` during the preview too. It removes a linked
+  worktree, including T3 worktrees, when its commit is merged, it has no
+  changed or untracked files, Git recorded no activity in it for 3 days
+  and no running process uses it. The default branch and branches checked
+  out in a remaining worktree stay. Git and the server can still refuse a
+  removal, such as a protected or moved branch, and the item then stays.
 - **Hidden directories.** Directories in your home that start with a dot
   and hold 100 MiB or more are listed for review by hand and never removed.
   They hold sign-ins, agent history and installed tools.

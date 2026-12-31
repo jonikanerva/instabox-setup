@@ -196,7 +196,7 @@ class CleanTests(unittest.TestCase):
     def test_temporary_item_claimed_after_review_is_kept(self):
         old = self.tmp / "old"
         old.mkdir()
-        with self.later(), patch("boxctl.clean.busy", side_effect=[set(), {str(old)}]):
+        with self.later(), patch("boxctl.clean.busy", side_effect=[set(), set(), {str(old)}]):
             self.assertEqual(cli.main(["clean", "--yes"]), 0)
         self.assertTrue(old.exists())
 
@@ -217,3 +217,72 @@ class CleanTests(unittest.TestCase):
         self.assertTrue((state / "blob").exists())
         self.assertTrue((store / "blob").exists())
         self.assertIn(str(core.HOME / ".agent"), self.stdout.getvalue())
+
+    def publish(self):
+        """A repository with an origin, merged and unmerged branches and worktrees."""
+        self.repo = core.HOME / "proj"
+        self.git(core.HOME, "init", "-b", "main", self.repo)
+        (self.repo / ".gitignore").write_text("target/\n")
+        origin = storage.DATA / "origin.git"
+        subprocess.run(["git", "init", "--bare", "-b", "main", origin], check=True, capture_output=True)
+        commit = ("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m")
+        self.git(self.repo, "add", ".gitignore")
+        self.git(self.repo, *commit, "base")
+        self.git(self.repo, "remote", "add", "origin", origin)
+        self.git(self.repo, "branch", "done")
+        self.git(self.repo, "switch", "-c", "wip")
+        self.git(self.repo, *commit, "unfinished")
+        self.git(self.repo, "switch", "main")
+        self.git(self.repo, "push", "origin", "main", "done", "wip")
+        trees = core.HOME / ".t3/worktrees/proj"
+        trees.mkdir(parents=True)
+        for name in ("side", "dirty", "ahead"):
+            self.git(self.repo, "worktree", "add", "-b", name, trees / name)
+        (trees / "dirty/note").write_text("unsaved")
+        self.git(trees / "ahead", *commit, "local only")
+        return origin, trees
+
+    def branches(self, repo):
+        out = subprocess.run(
+            ["git", "-C", repo, "for-each-ref", "--format=%(refname:strip=2)", "refs/heads"],
+            check=True, capture_output=True, text=True,
+        )
+        return set(out.stdout.split())
+
+    def test_only_merged_branches_and_idle_clean_worktrees_are_removed(self):
+        origin, trees = self.publish()
+        self.assertEqual(cli.main(["clean", "--dry-run"]), 0)
+        self.assertEqual(self.branches(origin), {"main", "done", "wip"})
+        self.assertEqual(cli.main(["clean", "--yes"]), 0)
+        # Fresh worktrees may belong to a waiting agent. Their branches stay too.
+        self.assertEqual(self.branches(self.repo), {"main", "wip", "side", "dirty", "ahead"})
+        self.assertEqual(self.branches(origin), {"main", "wip"})
+        with self.later(), patch("boxctl.clean.busy", return_value={f"{trees}/side/src"}):
+            self.assertEqual(cli.main(["clean", "--yes"]), 0)
+        self.assertTrue((trees / "side").is_dir())
+        with self.later():
+            self.assertEqual(cli.main(["clean", "--yes"]), 0)
+        self.assertFalse((trees / "side").exists())
+        self.assertEqual((trees / "dirty/note").read_text(), "unsaved")
+        self.assertTrue((trees / "ahead").is_dir())
+        self.assertEqual(self.branches(self.repo), {"main", "wip", "dirty", "ahead"})
+        self.assertEqual(self.branches(origin), {"main", "wip"})
+
+    def test_branch_that_moved_on_the_server_after_review_is_kept(self):
+        origin, _ = self.publish()
+
+        def moved(_):
+            self.git(self.repo, "push", "origin", "wip:done")
+            return "yes"
+
+        with patch("sys.stdin.isatty", return_value=True), patch("builtins.input", moved):
+            self.assertEqual(cli.main(["clean"]), 0)
+        self.assertEqual(self.branches(origin), {"main", "done", "wip"})
+        self.assertIn("Kept items", self.stdout.getvalue())
+
+    def test_current_branch_and_repositories_without_origin_are_left_alone(self):
+        origin, _ = self.publish()
+        self.git(self.repo, "switch", "done")
+        self.assertEqual(cli.main(["clean", "--yes"]), 0)
+        self.assertIn("done", self.branches(self.repo))
+        self.assertIn("done", self.branches(origin))

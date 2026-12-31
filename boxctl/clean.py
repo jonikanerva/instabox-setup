@@ -1,4 +1,4 @@
-"""Find disposable build outputs, stale temporary files and tool caches without running project code."""
+"""Find build outputs, stale temporary files, tool caches and merged branches without running project code."""
 
 import os
 import shutil
@@ -211,6 +211,96 @@ def hidden():
     return sorted(rows, reverse=True)
 
 
+def repositories():
+    """Original checkouts one level below the project roots, with their merge target."""
+    for root in (core.HOME, storage.DATA / "workspace"):
+        if root.is_symlink() or not root.is_dir():
+            continue
+        for path in sorted(root.iterdir()):
+            if path.name.startswith(".") or path.is_symlink() or not (path / ".git").is_dir():
+                continue
+            base = core.git(path, "symbolic-ref", "--short", "refs/remotes/origin/HEAD") or "origin/main"
+            if base.startswith("origin/") and core.git(path, "rev-parse", "-q", "--verify", f"{base}^{{commit}}"):
+                yield path, base
+
+
+def merged(repo, commit, base):
+    """Only history that the fetched default branch contains counts as merged."""
+    return core.git(repo, "merge-base", "--is-ancestor", commit, base) == ""
+
+
+def worktrees(repo):
+    listing = core.git(repo, "worktree", "list", "--porcelain", "-z") or ""
+    trees = []
+    for block in listing.split("\0\0"):
+        fields = dict(line.partition(" ")[::2] for line in block.split("\0") if line)
+        if "worktree" in fields and "HEAD" in fields:
+            trees.append(fields)
+    return trees
+
+
+def idle(tree, used):
+    """A linked worktree without local changes, recent Git activity or a process inside."""
+    path = Path(tree["worktree"])
+    if "locked" in tree or "prunable" in tree or path.is_symlink() or not (path / ".git").is_file():
+        return False
+    if any(item == str(path) or item.startswith(f"{path}/") for item in used):
+        return False
+    args = ("-c", "core.fsmonitor=false")
+    if core.git(path, *args, "status", "--porcelain", "--untracked-files=all") != "":
+        return False
+    admin = core.git(path, "rev-parse", "--absolute-git-dir")
+    if not admin:
+        return False
+    try:
+        items = [path, Path(admin) / "logs/HEAD", *Path(admin).iterdir()]
+        newest = max(item.lstat().st_mtime for item in items if os.path.lexists(item))
+    except OSError:
+        return False
+    return newest <= time.time() - TMP_DAYS * 86400
+
+
+def merged_refs():
+    """Worktrees and branches whose commits the default branch already contains."""
+    used = busy() if PROC.is_dir() else None
+    for repo, base in repositories():
+        default = base.removeprefix("origin/")
+        keep = {default}
+        for index, tree in enumerate(worktrees(repo)):
+            if index and used is not None and merged(repo, tree["HEAD"], base) and idle(tree, used):
+                yield repo, base, "worktree", tree["worktree"], tree["HEAD"]
+            elif "branch" in tree:
+                keep.add(tree["branch"].removeprefix("refs/heads/"))
+        heads = core.git(repo, "for-each-ref", "--format=%(objectname) %(refname:strip=2)", "refs/heads") or ""
+        for line in heads.splitlines():
+            commit, _, name = line.partition(" ")
+            if name not in keep and merged(repo, commit, base):
+                yield repo, base, "branch", name, commit
+        # Ask the server, since remote-tracking refs can be stale.
+        for line in (core.git(repo, "ls-remote", "--heads", "origin") or "").splitlines():
+            commit, _, ref = line.partition("\t")
+            name = ref.removeprefix("refs/heads/")
+            if ref.startswith("refs/heads/") and name not in keep and merged(repo, commit, base):
+                yield repo, base, "origin branch", name, commit
+
+
+def drop(repo, base, kind, name, commit):
+    """Check again, then let Git refuse anything that changed. False keeps the item."""
+    if not merged(repo, commit, base):
+        return False
+    if kind == "worktree":
+        tree = next((item for item in worktrees(repo)[1:] if item["worktree"] == name), None)
+        if not tree or tree["HEAD"] != commit or not PROC.is_dir() or not idle(tree, busy()):
+            return False
+        return core.git(repo, "worktree", "remove", "--", name) is not None
+    if kind == "branch":
+        if core.git(repo, "rev-parse", "-q", "--verify", f"refs/heads/{name}") != commit:
+            return False
+        return core.git(repo, "branch", "-D", "--", name) is not None
+    ref = f"refs/heads/{name}"
+    return core.git(repo, "push", f"--force-with-lease={ref}:{commit}", "origin", f":{ref}") is not None
+
+
 def remove(path, info, what):
     # A concurrent installer could replace node_modules between projects.
     parent = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -248,15 +338,20 @@ def clean(run, yes):
     show(f"Temporary files unchanged for {TMP_DAYS} days", [(path, size) for path, _, size in temp])
     caches = list(tool_caches())
     show("Tool caches", [(path, size) for path, _, size in caches])
+    refs = list(merged_refs())
+    if refs:
+        print("Merged into the default branch:")
+    for repo, _, kind, name, _ in refs:
+        print(f"  {kind:>13}  {ascii(name)} in {ascii(str(repo))}")
     show("Hidden directories to review by hand, never removed", [(path, size) for size, path in hidden()])
-    count = len(builds) + len(temp) + len(caches)
+    count = len(builds) + len(temp) + len(caches) + len(refs)
     if not count:
-        run.note("No build outputs, temporary files or tool caches to clean")
+        run.note("No build outputs, temporary files, tool caches or merged branches to clean")
         return
     total = sum(size for *_, size in builds + temp + caches)
     run.note(
-        f"{len(builds)} build directories, {len(temp)} temporary items and "
-        f"{len(caches)} tool caches, about {total / 2**20:.1f} MiB"
+        f"{len(builds)} build directories, {len(temp)} temporary items, {len(caches)} tool caches "
+        f"and {len(refs)} merged branches or worktrees, about {total / 2**20:.1f} MiB"
     )
     if run.dry:
         return
@@ -287,4 +382,8 @@ def clean(run, yes):
             removed += 1
     for path, info, _ in caches:
         remove(path, info, "Tool cache")
-    run.note(f"Removed {removed + len(caches)} of {count} items")
+    # Worktrees go first, so that their branches are free to delete.
+    removed += len(caches) + sum(drop(*ref) for ref in refs)
+    run.note(f"Removed {removed} of {count} items")
+    if removed < count:
+        run.note("Kept items that changed, are in use or that Git or the server refused to remove")
